@@ -555,6 +555,20 @@ local function member_repair(player, wanted, base, dummies, slots)
 end
 
 -- One song (or Marcato / NiTro / a dummy) if something is due. Returns true when it acted.
+-- The party call (1.4.0, Maru-gun audit 2.4; songs.call, '' = off): songs are due but someone is out of reach, so the
+-- bard asks the party to gather - 'party' = /p with a <call>, 'echo' = only in my own chat. Once a minute at most; the
+-- songs then go as soon as everyone is within 10' (bard.in_range), as before.
+function bard.call(player)
+    local how = type(S.songs.call) == 'string' and S.songs.call:lower() or ''
+    if how ~= 'party' and how ~= 'echo' then return false end
+    if h.recently('song_call', 60) then return false end
+    h.mark('song_call')
+    local nitro = h.nitro_wait and h.nitro_wait(player) == 0
+    local text = nitro and 'NiTro ready - gather near me for songs!' or 'Songs - gather near me!'
+    windower.send_command(how == 'party' and ('input /p ' .. text .. ' <call14>') or ('input /echo ' .. text))
+    return true
+end
+
 function bard.sing(player)
     local wanted, slots, base = bard.wanted(player)
     if #wanted == 0 then return false end
@@ -640,6 +654,7 @@ function bard.sing(player)
     local ok, who = bard.in_range()
     if not ok then
         if not h.recently('song_range', 20) then h.mark('song_range') h.log(('Songs: waiting for %s to come within 10\''):format(who)) end
+        bard.call(player)
         return false
     end
     if h.nitro(player, true) then return true end

@@ -35,7 +35,7 @@ func TestPageShowsCantSee(t *testing.T) {
 	page := string(b)
 	for _, want := range []string{
 		"function unseenHint(s)", "arr(s.unseen)", "can't see ${", "${unseenHint(s)}",
-		"(chars[n].snapshot || {}).unseen]",
+		"(chars[n].snapshot || {}).unseen",
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page has no %q", want)

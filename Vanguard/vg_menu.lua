@@ -218,7 +218,13 @@ function menu.config(settings)
         items = { temp_mp = tonumber((settings.items or {}).temp_mp) or 0 },
         -- 1.3.0 reaction timing (audit 1.2-1.4; Control 2.1.0's Advanced tab)
         react = { ja_settle = tonumber((settings.ja or {}).settle) or 0.3, wake_on = (settings.wake or {}).on ~= false,
-                  cast_tail = tonumber((settings.cast or {}).tail) or 3, cast_log_gap = (settings.cast or {}).log_gap == true },
+                  cast_tail = tonumber((settings.cast or {}).tail) or 3, cast_log_gap = (settings.cast or {}).log_gap == true,
+                  -- 1.4.0 (Maru-gun audit; Control 2.2.0's Advanced tab): the measured waits and the new options
+                  cast_after = tonumber((settings.cast or {}).after) or 2.8, cast_after_geo = tonumber((settings.cast or {}).after_geo) or 3.5,
+                  ws_after = tonumber((settings.ws or {}).after) or 2.5,
+                  prime_wake = type(settings.heal.prime_wake) == 'string' and settings.heal.prime_wake or '',
+                  geo_enemy_of = type(settings.geo.enemy_of) == 'string' and settings.geo.enemy_of or '',
+                  songs_call = type(settings.songs.call) == 'string' and settings.songs.call or '' },
         rest = settings.rest, mana = text_entries(settings.mana, { 'devotion_to' }), cleanse = settings.cleanse,
         cleanse_skip = util.split(settings.cleanse.skip, ','),
         songs_when = settings.songs.when,

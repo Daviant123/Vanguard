@@ -54,6 +54,16 @@ talk to each other and to the app only on your own PC (Windower's IPC and a loca
 
 ---
 
+## New in 1.4.0 (ideas from the Maru-gun audit)
+
+- Scholar: the spell a stratagem is for (Accession, Perpetuance...) always comes right after it.
+- Measured waits: 2.8 s after a spell, 3.5 s after a Geo / Indi spell, 2.5 s after a weapon skill.
+- A refused weapon skill waits until you move or turn; "out of range" swings step a little closer.
+- Off until you switch them on: wake from Sleep with a Prime weapon (`//vg set heal.prime_wake auto`), the Geo bubble
+  on the tank's mob (`//vg set geo.enemy_of <name>`), a party call for songs (`//vg set songs.call party`).
+- Ranger Scavenge when out of ammo; a "no effect" -na waits 8 s; healers share raises.
+- `//vg why`: why the character is waiting. `//vg update` checks each file's checksum.
+
 ## New in 1.3.0 (ideas from the CurePlease audit)
 
 Things that change what your characters do start **off** (or work as before), except the faster reaction timing,

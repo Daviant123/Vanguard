@@ -100,6 +100,25 @@ function update.install()
         if not ok2 or not text or #text == 0 then log(('Updates: could not download %s; nothing changed.'):format(name)) return false end
         got[name] = text
     end
+    -- each file checked against checksums.txt (1.4.0, Maru-gun audit 3.4: "sha256  name" lines, written by the
+    -- publish script next to manifest.txt): a file that came down damaged or changed on the way is not installed, and
+    -- nothing is. A page without checksums.txt (published before 1.4.0) installs as before.
+    local okc, sums = pcall(update.get, raw('checksums.txt'))
+    if okc and sums and sums ~= '' then
+        local want = {}
+        for line in sums:gmatch('[^\r\n]+') do
+            local hash, n = line:match('^(%x+)%s+%*?(%S+)$')
+            if hash and n then want[n] = hash:lower() end
+        end
+        local sha = require('vg_sha256')
+        for _, name in ipairs(files) do
+            if not want[name] then log(('Updates: %s has no checksum; nothing changed.'):format(name)) return false end
+            if sha.hex(got[name]) ~= want[name] then
+                log(('Updates: %s did not download correctly (checksum differs); nothing changed. Try again later.'):format(name))
+                return false
+            end
+        end
+    end
     local base = windower.addon_path:gsub('[/\\]$', '') .. '/'
     for _, name in ipairs(files) do
         local f = io.open(base .. name, 'wb')

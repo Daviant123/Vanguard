@@ -23,6 +23,7 @@ vg_plan.lua
 vg_quick.lua
 vg_safety.lua
 vg_scfollow.lua
+vg_sha256.lua
 vg_share.lua
 vg_sortie.lua
 vg_stats.lua

@@ -98,6 +98,22 @@ function share.being_cured(member)
 end
 
 ------------------------------------------------------------------------
+-- Raises (1.4.0, Maru-gun audit 2.6): "vg_raise <me> <who>" when my Raise goes out, so the other healers don't
+-- raise the same KO'd member too (state.raised: do_raise leaves him for 60 s, as it does after its own raise).
+------------------------------------------------------------------------
+function share.raise(player, target)
+    windower.send_ipc_message(('vg_raise %s %s'):format(player.name, target))
+end
+
+function share.on_raise(player, from, target)
+    if from:lower() == player.name:lower() or type(target) ~= 'string' then return end
+    for _, m in ipairs(h.party_members and h.party_members(50) or {}) do
+        if m.name:lower() == target:lower() then target = m.name break end
+    end
+    state.raised[target] = clock()
+end
+
+------------------------------------------------------------------------
 -- Sending commands to the other characters
 ------------------------------------------------------------------------
 local function run(cmd)

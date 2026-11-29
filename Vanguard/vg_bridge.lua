@@ -219,6 +219,7 @@ local function snapshot(settings, state)
         -- team planner (Control 2.0.0): only while the app's planner sends plans (vg_plan.snap)
         plan = require('vg_plan').snap(p),
         unseen = bridge.unseen(state),
+        why = state and state.why or nil,          -- why it isn't acting right now (1.4.0, waiting())
     }
 end
 

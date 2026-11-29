@@ -867,6 +867,7 @@ function teamTab(c, p) {
     ${sortieBox()}
     ${foeBox()}
     ${boardBox()}
+    ${macroBox(p)}
     <div class="box" id="planbox"></div>
     <div class="box" id="cdbox" style="display:none"></div>
     ${timerBox()}
@@ -1084,6 +1085,11 @@ function cureAilment(target, ail) {
 }
 // "can't see X" (addon 1.3.0, CurePlease audit 3.1): members the game just refused a spell on as out of sight; the
 // addon tries the others for 3 s (snapshot.unseen, a list of names; absent when there are none)
+// Why it isn't acting (2.2.0, addon 1.4.0, Maru-gun audit 3.1): the addon's snapshot "why" - asleep, stopping to
+// cast, a stratagem's spell next, a refused weapon skill, MP kept for cures... (//vg why lists the last ten)
+function whyHint(s) {
+  return s.why ? `<div class="hint" title="Why this character is waiting (//vg why in game lists the last ten)">waiting: ${esc(s.why)}</div>` : "";
+}
 function unseenHint(s) {
   const u = arr(s.unseen);
   return u.length ? `<div class="hint" style="color:var(--bad)" title="The game said it can't see them (a wall or a ledge?): the others are healed and buffed first for 3 s">can't see ${u.map(esc).join(", ")}</div>` : "";
@@ -1095,6 +1101,26 @@ function mpHint(c) {
   const m = Number((c || {}).mp_mins) || 0;
   return m > 0 ? `<div class="hint" style="${m < 3 ? "color:var(--bad)" : ""}" title="At the pace of the last few minutes (MP used minus MP gained). Resting, Refresh or a slower fight make it last longer.">${esc(mpLeftText(m))}</div>` : "";
 }
+// In-game macros (2.2.0, Maru-gun audit 3.2): the //vg lines that set this character up the way it is now (its
+// module switches and leader), to paste into an in-game macro or a Windower script. Read only: nothing is sent.
+function macroLines(p, name) {
+  const cfg = (p || {}).config || {}, mods = cfg.modules || {}, out = [];
+  const L = leaderName();
+  if (L && L !== name) out.push(`//vg leader ${L}`);
+  Object.keys(mods).sort().forEach(m => { if (typeof mods[m] === "boolean") out.push(`//vg ${m} ${mods[m] ? "on" : "off"}`); });
+  out.push("//vg on");
+  return out;
+}
+function macroBox(p) {
+  if (!selected || !p) return "";
+  const lines = macroLines(p, selected);
+  if (lines.length < 2) return "";
+  const text = lines.join(String.fromCharCode(10));
+  return `<div class="box"><h3>In-game macros: ${esc(selected)}</h3>
+    <div class="hint">These lines set ${esc(selected)} up as now. A Windower script or macro lines (one per line, up to 6 per in-game macro).</div>
+    <pre id="macrotext" style="white-space:pre-wrap;user-select:all">${esc(text)}</pre>
+    <button onclick="navigator.clipboard && navigator.clipboard.writeText(document.getElementById('macrotext').textContent)">Copy</button></div>`;
+}
 function boardBox() {
   const names = Object.keys(chars).sort().filter(n => chars[n].online);
   if (!names.length) return "";
@@ -1103,7 +1129,7 @@ function boardBox() {
     ${names.map(n => { const s = chars[n].snapshot || {}, bl = arr(s.buffs);
       return `<tr><td><b>${esc(n)}</b><div class="hint">${esc(s.job || "")}</div></td>
         <td style="color:${s.hpp == null ? "inherit" : hpColor(s.hpp)}">${s.hpp ?? "?"}%</td><td>${s.mpp ?? "?"}%${mpHint(chars[n])}</td><td>${s.tp ?? 0}</td>
-        <td>${esc(s.status || "")}${s.target ? `<div class="hint">${esc(s.target)} ${s.target_hpp}%</div>` : ""}${unseenHint(s)}</td>
+        <td>${esc(s.status || "")}${s.target ? `<div class="hint">${esc(s.target)} ${s.target_hpp}%</div>` : ""}${unseenHint(s)}${whyHint(s)}</td>
         <td style="text-align:left">${bl.length ? bl.map(b => b.b
           ? `<span class="btag bad" title="Click: ${esc(cureSpellFor(b.n) ? (curerFor(cureSpellFor(b.n), n) || "nobody") + " casts " + cureSpellFor(b.n) : "no spell removes this")}" onclick="cureAilment('${esc(n)}', '${esc(b.n)}')">${esc(b.n)}</span>`
           : `<span class="btag">${esc(b.n)}</span>`).join("") : `<span class="hint">none</span>`}</td></tr>`; }).join("")}
@@ -3011,12 +3037,34 @@ function speedBox(p) {
     </div></div>`;
 }
 
+// Addon 1.4.0 (Maru-gun audit; config.react): the waits Maru-gun measured, and the new options (all off by default)
+function marugunBox(p) {
+  const r = (p.config || {}).react;
+  if (!r || r.cast_after == null) return "";                // (an addon before 1.4.0)
+  const num = (v, l) => ({v: String(v), l});
+  const ca = String(r.cast_after), cg = String(r.cast_after_geo), wa = String(r.ws_after);
+  const pw = r.prime_wake || "", eo = r.geo_enemy_of || "", sc = r.songs_call || "";
+  const members = arr(p.party).filter(n => lc(n) !== lc(selected));
+  return `<div class="box"><h3>Timing and extras (1.4.0)</h3>
+    <div class="row" style="flex-wrap:wrap;gap:6px 14px;align-items:flex-end">
+      <label class="field" title="After a spell finishes, before the next action. Commands sent 2.50-2.56 s after a finish were dropped 52 times in 784 (Maru-gun's measurements); none from 2.56 s. Default: 2.8 s (2.5 s = as before 1.4.0). Never longer than 'After a spell, at most'.">After a spell finishes ${sel("set cast.after ", withCur([num(2.5, "2.5 s (as before)"), num(2.8, "2.8 s (default)"), num(3, "3 s")], ca, v => v + " s"), ca)}</label>
+      <label class="field" title="After a Geo- or Indi- spell finishes. Default: 3.5 s.">After a Geo / Indi ${sel("set cast.after_geo ", withCur([num(2.8, "2.8 s"), num(3.5, "3.5 s (default)"), num(4, "4 s")], cg, v => v + " s"), cg)}</label>
+      <label class="field" title="After my weapon skill lands, before the next action (job abilities within ~2 s of a weapon skill are refused or lost). Default: 2.5 s (1.5 s = as before 1.4.0).">After a weapon skill ${sel("set ws.after ", withCur([num(1.5, "1.5 s (as before)"), num(2, "2 s"), num(2.5, "2.5 s (default)")], wa, v => v + " s"), wa)}</label>
+    </div>
+    <div class="row" style="flex-wrap:wrap;gap:6px 14px;align-items:flex-end;margin-top:6px">
+      <label class="field" title="Asleep: equip a stage 1 / 2 Prime weapon (its HP drain breaks Sleep). Auto = this job's own (WHM / GEO Prime Maul, RDM Prime Sword, SCH Prime Staff, BRD Prime Horn, or their stage 2). GearSwap leaves that slot alone until awake. Default: off.">Wake up from Sleep ${sel("set heal.prime_wake ", withCur([{v: "", l: "off (default)"}, {v: "auto", l: "with my job's Prime weapon"}], pw, v => v), pw)}</label>
+      <label class="field" title="An enemy Geo bubble goes on the mob this member fights (read from the game, no /assist) instead of my battle target. Default: off.">Geo bubble on the mob of ${sel("set geo.enemy_of ", withCur([{v: "", l: "off (my battle target)"}].concat(members.map(n => ({v: n, l: n}))), eo, v => v), eo)}</label>
+      <label class="field" title="Songs are due but a member you ticked for song range is too far: ask the party to gather (once a minute). Default: off.">Bard: ask the party to gather ${sel("set songs.call ", withCur([{v: "", l: "off (default)"}, {v: "party", l: "in party chat"}, {v: "echo", l: "only in my chat"}], sc, v => v), sc)}</label>
+    </div></div>`;
+}
+
 function advTab(p) {
   const mods = (p.config || {}).modules || (chars[selected].snapshot || {}).modules || {};
   return `<div class="stack">
     <div class="box"><h3>All modules</h3><div class="mods">${MODULES.map(m => modChk(m, mods, m)).join("")}</div></div>
     ${reactBox(p)}
     ${speedBox(p)}
+    ${marugunBox(p)}
     <div class="box"><h3>Farming</h3><div class="row"><span class="hint">Farming has its own tab now.</span>
       <button onclick="setTab('farm')">Open Farming</button></div></div>
     <div class="box"><h3>Command</h3><div class="row">
@@ -3172,7 +3220,7 @@ function renderPanel() {
     (chars[n].snapshot || {}).retreat, (chars[n].snapshot || {}).defense, (chars[n].snapshot || {}).leader,
     (chars[n].snapshot || {}).stats, chars[n].online, (chars[n].snapshot || {}).buffs, (chars[n].snapshot || {}).hpp,
     (chars[n].snapshot || {}).mpp, (chars[n].snapshot || {}).tp, (chars[n].snapshot || {}).status, (chars[n].snapshot || {}).target,
-    (chars[n].snapshot || {}).foe, chars[n].mp_mins, (chars[n].snapshot || {}).unseen]) : 0;
+    (chars[n].snapshot || {}).foe, chars[n].mp_mins, (chars[n].snapshot || {}).unseen, (chars[n].snapshot || {}).why]) : 0;
   const bk = JSON.stringify([tab, p, s.leader, Object.keys(chars), team, tab === "app" ? [addon, crashes] : 0, tab === "strat" ? s.strat : 0, tab === "adv" || tab === "farm" ? c.nearby : 0,
     tab === "farm" ? [farmRuns.length, farmSub === "log" ? farmLogLines.length : 0, s.farm, s.enabled, s.stats, s.modules, s.status, Object.keys(chars).map(n => { const q = chars[n].snapshot || {}; return [q.leader, chars[n].online, q.hpp, q.mpp, q.status, q.target, q.target_hpp]; })] : 0,
     tab === "team" ? [warpArm, Object.keys(chars).map(n => ((((chars[n].profile || {}).config || {}).known) || {}).warp), stopTimer.until, Math.floor((stopTimer.left || 0) / 60)] : 0]);

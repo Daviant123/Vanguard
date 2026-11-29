@@ -1,6 +1,6 @@
 _addon.name = 'Vanguard'
 _addon.author = 'Daviant'
-_addon.version = '1.3.0'
+_addon.version = '1.4.0'
 _addon.commands = {'vanguard', 'vg'}
 
 --[[
@@ -145,7 +145,11 @@ local defaults = {
              -- predict = predictive healing (off): a member whose HP keeps falling over predict_window seconds moves
              -- up the order and may get one tier more, by the HP% he loses in predict_lead seconds (at most predict_cap)
              priority_cover = 0.85, curaga_on = '',
-             predict = false, predict_lead = 2, predict_cap = 20, predict_window = 3 },
+             predict = false, predict_lead = 2, predict_cap = 20, predict_window = 3,
+             -- prime_wake (1.4.0, Maru-gun audit 2.1; '' = off): asleep, equip a stage 1 / 2 Prime weapon - its HP drain
+             -- breaks Sleep. 'auto' = the job's own (WHM / GEO Prime Maul, RDM Prime Sword, SCH Prime Staff, BRD Prime
+             -- Horn, or their stage 2), or a weapon's name. GearSwap is told to leave that slot alone until awake.
+             prime_wake = '' },
     cure_learn = {},                      -- vg_cure: per job, "Cure IV=912;Cure V=1180" (what each healed in the game)
     charm = { on = false },               -- vg_charm: sleep a charmed party member (Enfeebles tab)
     charm_sleeps = {},                    -- vg_charm: per job, the sleeps to use in order, "Sleep II,Repose" ('-' = none)
@@ -212,7 +216,8 @@ local defaults = {
     -- finish*: the weapon skill that lands the kill (vg_finish): at mob HP% finish_at, saving TP, others stop attacking
     ws = { name = '', tp = 1000, min_mob_hpp = 1, max_range = 6, am = 0, am_ws = '',
            mp_low = 0, mp_high = 100, mp_min = 0, mp_max = 0,   -- weapon skills only at this MP: %, and the number (0 = no limit)
-           finish = '', finish_at = 0, learned = '', finish_trial_only = true, finish_save = true, finish_others = true, finish_wait = false },
+           finish = '', finish_at = 0, learned = '', finish_trial_only = true, finish_save = true, finish_others = true, finish_wait = false,
+           after = 2.5 },   -- seconds after our weapon skill lands before the next action (1.4.0; it was 1.5)
     -- Ordered chain steps "Character:Weapon Skill". Each character only fires its own steps.
     sc = { steps = '', open_tp = 1000, window_min = 3, window_max = 8 },
     -- reactive skillchains (vg_scfollow, 1.2.0): on = the module (//vg scf on|off); tune_sc = sc.steps' window_max is
@@ -230,14 +235,17 @@ local defaults = {
     -- nitro: Nightingale + Troubadour (+ Marcato) then all songs; pianissimo = "Song>Name|Name,..." single-target songs
     -- Bard (vg_bard, after the Singer addon): slots 0 = from the instrument owned; dummy = up to 2 dummy songs;
     -- marcato_song / clarion_song ('' = first / next song); aoe_names = members that must be within 10'
-    songs = { list = '', party_fix = true, duration = 240, refresh_before = 30, learned = '', when = 'always', nitro = true, nitro_when = 'fight', marcato = true, pianissimo = '',
+    -- songs.call (1.4.0): '' | 'party' | 'echo' - ask the party to gather when songs are due and someone is out of reach
+    songs = { call = '', list = '', party_fix = true, duration = 240, refresh_before = 30, learned = '', when = 'always', nitro = true, nitro_when = 'fight', marcato = true, pianissimo = '',
               slots = 0, dummy = '', marcato_song = '', clarion_song = '', aoe_names = '' },
     -- entrust = 'Indi-Spell>Member'. full_circle_range = recall luopan when target is this far from it.
     -- entrust = 'auto' for Indi-Haste/Fury on the leader; hate_first = Dia before a Geo debuff;
     -- party_mp = Radial Arcana when 2+ members are under this MP%
     -- indi_engaged (1.3.0, audit 2.6): my own Indi only while the party fights (off = always, as before)
+    -- enemy_of (1.4.0, Maru-gun audit 2.3; '' = off): an enemy Geo bubble goes on the mob this party member (the tank)
+    -- is fighting - read from the game, no /assist needed - instead of my battle target
     geo = { indi = '', geo = '', geo_target = 'bt', entrust = '', full_circle_range = 15, hate_first = true, party_mp = 40,
-            indi_engaged = false },
+            indi_engaged = false, enemy_of = '' },
     debuff = { list = 'Dia II', retries = 1 },
     -- Enfeebler mode (vg_mages, 1.2.0, Silmaril audit 1.3; off by default): keep up to count mobs enfeebled. mobs =
     -- names it may take ('' = any mob fighting the party); pull = also unclaimed mobs within range (yalms) to fill the
@@ -282,7 +290,9 @@ local defaults = {
     -- cast.tail: seconds added after a spell's cast time before the next action may go (cut short when the game says
     --   the cast finished). 3 = as before 1.3.0. cast.log_gap: also write every measured after-cast gap to the app's log
     --   (the numbers are always kept: //vg stats).
-    cast = { tail = 3, log_gap = false },
+    --   cast.after: seconds after a spell finishes before the next action (2.8; Maru-gun's measurements, 1.4.0 - it was
+    --   2.5); cast.after_geo: the same after a Geo- / Indi- spell (3.5).
+    cast = { tail = 3, log_gap = false, after = 2.8, after_geo = 3.5 },
     -- wake.on: an extra decision pass right when something important happens (a party member's HP falls under the
     --   cure line, our own action ends or the busy wait runs out) instead of up to 0.25 s later; at most one extra pass
     --   every wake.gap seconds.
@@ -411,6 +421,9 @@ local state = {
     profile = nil,        -- {job, role, ws, toggles}
     profile_sent = 0,
     unseen = {},          -- [lower name] = {name, untl}: "can't see" members (3.1, see cant_see)
+    pc_target = {},       -- [player id] = {index, at}: whom another player targets (0x00D; geo.enemy_of, 1.4.0)
+    na_hold = {},         -- ['Poisona>daviant'] = until: that -na had "no effect" (1.4.0, see do_status)
+    why_hist = {},        -- the last ten "waiting: ..." reasons (waiting(), //vg why)
 }
 
 local function now() return os.clock() end
@@ -447,6 +460,18 @@ end
 
 local function mark(key) state.attempts[key] = now() end
 
+-- Why this character isn't acting right now (1.4.0, Maru-gun audit 3.1): the gates that hold every action say so
+-- here; the app shows it under the character (snapshot "why") and //vg why lists the last ten. One line per reason
+-- change, so a long wait is one entry. Cleared at the start of each decision pass.
+local function waiting(text)
+    state.why = text
+    local hist = state.why_hist
+    if text and (not hist[#hist] or hist[#hist].text ~= text or now() - hist[#hist].at > 30) then
+        hist[#hist + 1] = { text = text, at = now() }
+        while #hist > 10 do table.remove(hist, 1) end
+    end
+end
+
 -- MP reserve (series 3 round 3): the healing kinds of spells that may still be cast below mana.reserve.
 local KEEP_FOR = { Raise = true, ['Raise II'] = true, ['Raise III'] = true, Arise = true, Erase = true, Esuna = true,
                    Sacrifice = true }
@@ -478,6 +503,7 @@ local function cast(spell, target, why)
     if reserve > 0 and (spell.mp_cost or 0) > 0 and not healing_spell(spell) then
         local p = windower.ffxi.get_player()
         if p and (p.vitals.mpp or 100) < reserve then
+            waiting(('MP under the %d%% kept for cures'):format(reserve))
             if not recently('mp_reserve', 60) then
                 mark('mp_reserve')
                 log(('MP %d%% is under the %d%% kept for cures: %s waits'):format(p.vitals.mpp, reserve, spell.en))
@@ -493,6 +519,7 @@ local function cast(spell, target, why)
         stop_running()
         state.casting_until = math.max(state.casting_until or 0, now() + 0.8)     -- (no walking off again meanwhile)
         state.stand_wait = now()                       -- (callers: "not sent yet, I am stopping for it" - not a refusal)
+        waiting('stopping to cast ' .. spell.en)
         return false
     end
     if strat.before_cast(spell, target, why) then return true end      -- a stratagem first; the spell follows
@@ -540,7 +567,29 @@ local function use_ws(ws_name, owner)
         if p and scfollow.owns_tp(p, windower.ffxi.get_mob_by_target('t')) then return false end
     end
     if not ws_fits(ws_name) then return false end
+    -- the game refused this weapon skill a moment ago ("Unable to use weapon skill", "cannot see"): sending it again
+    -- from the same spot, facing the same way, is refused again - wait (WS_HOLD) unless I or the mob moved or I
+    -- turned (1.4.0, Maru-gun audit 1.2: its traces show refused weapon skills land once anyone has moved or turned)
+    local me = windower.ffxi.get_mob_by_target('me')
+    local t = windower.ffxi.get_mob_by_target('t')
+    local hold = state.ws_hold
+    if hold and hold.en == ws_name and now() < hold.untl then
+        local moved = me and me.x and hold.x and (math.abs(me.x - hold.x) + math.abs(me.y - hold.y) > 0.3)
+        local mob_moved = t and t.x and hold.tx and (math.abs(t.x - hold.tx) + math.abs(t.y - hold.ty) > 0.3)
+        local turned = false
+        if me and me.facing and hold.facing then
+            local d = math.abs(me.facing - hold.facing) % (2 * math.pi)
+            turned = math.min(d, 2 * math.pi - d) > 0.2
+        end
+        if not (moved or mob_moved or turned or (t and t.id ~= hold.mob)) then
+            waiting(ws_name .. ' was refused: waiting until I move or turn')
+            return false
+        end
+    end
+    state.ws_hold = nil
     windower.send_command(('input /ws "%s" <t>'):format(ws_name))
+    state.last_ws = { en = ws_name, at = now(), x = me and me.x, y = me and me.y, facing = me and me.facing,
+                      tx = t and t.x, ty = t and t.y, mob = t and t.id }
     state.last_ja = nil                    -- (a refusal from now on is the weapon skill's)
     state.busy_until = now() + 2
     state.no_move_until = now() + 4          -- the weapon skill's animation: not "stuck" (vg_safety)
@@ -631,6 +680,23 @@ local function leader_mob(player)
     return windower.ffxi.get_mob_by_name(settings.leader)
 end
 
+-- The mob a party member is fighting (geo.enemy_of, 1.4.0): his engaged target, from the game's own data - his mob
+-- entry's target index, else the last 0x00D update (under 10 s old). Only a live, targetable monster counts.
+local function enemy_of(name)
+    name = type(name) == 'string' and util.trim(name) or ''
+    if name == '' then return nil end
+    local pc = windower.ffxi.get_mob_by_name(name:sub(1, 1):upper() .. name:sub(2):lower())
+    if not pc or pc.is_npc or pc.status ~= 1 then return nil end
+    local idx = pc.target_index
+    if not idx or idx == 0 then
+        local seen = state.pc_target[pc.id]
+        idx = seen and now() - seen.at < 10 and seen.index or nil
+    end
+    local mob = idx and idx > 0 and windower.ffxi.get_mob_by_index(idx)
+    if mob and mob.is_npc and (mob.hpp or 0) > 0 and mob.valid_target ~= false and mob.spawn_type == 16 then return mob end
+    return nil
+end
+
 local function battle_target()
     local bt = windower.ffxi.get_mob_by_target('bt')
     if bt and bt.hpp > 0 and bt.valid_target then return bt end
@@ -710,8 +776,12 @@ local function do_movement(player)
         if t and t.hpp > 0 then
             if party.pull_to_camp(player, me, t) then return end   -- puller: back to camp, let it come
             local d = util.dist(t)
+            -- (the server said "out of range" on this mob: closer by that much - melee_short)
+            local ms = state.melee_short
+            local reach = settings.assist.melee_range - (ms and ms.id == t.id and ms.extra or 0)
+            if reach < 1 then reach = 1 end
             -- farming: close in on its own mob from any distance (assist keeps the engage_range limit)
-            if d > settings.assist.melee_range and (d < settings.assist.engage_range or (settings.modules.farm and settings.farm.approach)) then
+            if d > reach and (d < settings.assist.engage_range or (settings.modules.farm and settings.farm.approach)) then
                 run_toward(me, t)
             else
                 stop_running()
@@ -1040,6 +1110,7 @@ local function do_raise(player)
                 for _, name in ipairs(raise_tiers) do
                     if try_cast(name, m.name, 'KO', player) then
                         state.raised[m.name] = now()
+                        share.raise(player, m.name)              -- (the other healers leave him to me, 1.4.0)
                         return true
                     end
                 end
@@ -1071,6 +1142,72 @@ local function caress_first(player, spell_name, target)
 end
 
 local URGENT = { doom = true, petrification = true }
+-- Waking myself with a Prime weapon (1.4.0, Maru-gun audit 2.1; heal.prime_wake, off by default). Stage 1 and 2 Prime
+-- weapons drain the wearer's HP, and any damage ends Sleep - the one thing an asleep character can still do is change
+-- equipment. Asleep (sleep 2 / 19, nothing else that stops actions): GearSwap is told to leave the slot alone
+-- (gs disable), the weapon is equipped (/equip, a normal command), at most PRIME_TRIES times 2 s apart; awake again,
+-- GearSwap gets the slot back (gs enable) and puts the usual weapon back on the next action. Owner: only this.
+local PW = {}                    -- (one local: the main chunk is near Lua's 200-locals limit)
+PW.SLOT = { ['prime sword'] = 'main', ['prime maul'] = 'main', ['prime staff'] = 'main', ['prime horn'] = 'range',
+                caliburnus = 'main', ['lorg mor'] = 'main', opashoro = 'main', loughnashade = 'range' }
+PW.BY_JOB = { WHM = { 'Prime Maul', 'Lorg Mor' }, GEO = { 'Prime Maul', 'Lorg Mor' },
+                       RDM = { 'Prime Sword', 'Caliburnus' }, SCH = { 'Prime Staff', 'Opashoro' },
+                       BRD = { 'Prime Horn', 'Loughnashade' } }
+PW.TRIES = 3
+PW.BAGS = { 'inventory', 'wardrobe', 'wardrobe2', 'wardrobe3', 'wardrobe4', 'wardrobe5', 'wardrobe6',
+                     'wardrobe7', 'wardrobe8' }
+function PW.owned(name)
+    local id = items.id(name)
+    if not id then return false end
+    for _, bag in ipairs(PW.BAGS) do
+        local ok, list = pcall(windower.ffxi.get_items, bag)
+        for _, it in ipairs(ok and type(list) == 'table' and list or {}) do
+            if type(it) == 'table' and it.id == id then return true end
+        end
+    end
+    return false
+end
+local function prime_wake(player)
+    local pw = state.prime_wake
+    local asleep = util.has_buff(player.buffs, 2) or util.has_buff(player.buffs, 19)
+    if not asleep then
+        if pw and pw.equipped then
+            windower.send_command('gs enable ' .. pw.slot)
+            log(('Awake: GearSwap has the %s slot back'):format(pw.slot))
+        end
+        state.prime_wake = nil
+        return false
+    end
+    local want = type(settings.heal.prime_wake) == 'string' and util.trim(settings.heal.prime_wake) or ''
+    if want == '' or not settings.modules.heal then return false end
+    -- only Sleep may stand in the way (stun, petrify, terror, charm: equipping does nothing for them)
+    local others = {}
+    for _, b in ipairs(player.buffs or {}) do if b ~= 2 and b ~= 19 then others[#others + 1] = b end end
+    if util.incapacitated(others) then return false end
+    if pw and (pw.tries >= PW.TRIES or now() - pw.at < 2) then return false end
+    local choice
+    local list = want:lower() == 'auto' and (PW.BY_JOB[player.main_job] or {}) or { want }
+    for _, name in ipairs(list) do
+        if PW.SLOT[name:lower()] and PW.owned(name) then choice = name break end
+    end
+    if not choice then
+        if not recently('prime_wake_none', 60) then
+            mark('prime_wake_none')
+            log("Asleep: no Prime weapon to wake up with (heal.prime_wake)")
+        end
+        return false
+    end
+    local slot = PW.SLOT[choice:lower()]
+    pw = pw or { tries = 0 }
+    pw.slot, pw.at, pw.tries, pw.equipped = slot, now(), pw.tries + 1, true
+    state.prime_wake = pw
+    windower.send_command('gs disable ' .. slot)
+    windower.send_command(('input /equip %s "%s"'):format(slot, choice))
+    log(('Asleep: equipping %s to wake up (%d/%d)'):format(choice, pw.tries, PW.TRIES))
+    return true
+end
+
+local NA_HOLD = 8
 do_status = function(player, urgent)
     if not settings.modules.cleanse or silenced(player) then return false end
     local ignore, skip = {}, {}
@@ -1095,7 +1232,8 @@ do_status = function(player, urgent)
                 -- Erase at low MP (under 40 %): only on myself; the mobs put Defense Down & co. back at once and
                 -- the MP is needed for cures (his CharB 2026-11-21: 21 Erases, 10 on Zurii, MP at 1-9 %)
                 if entry[2] == 'Erase' and m.name ~= player.name and ((player.vitals or {}).mpp or 100) < 40 then esuna_ok = false end
-                if esuna_ok and not skip[entry[3]:lower()] and util.has_buff(bl, entry[1]) then
+                local held = (state.na_hold[entry[2] .. '>' .. m.name:lower()] or 0) > now()     -- ("no effect": NA_HOLD)
+                if esuna_ok and not held and not skip[entry[3]:lower()] and util.has_buff(bl, entry[1]) then
                     if caress_first(player, entry[2], m.name) then return true end
                     if try_cast(entry[2], m.name, entry[3], player) then return true end
                 end
@@ -1132,6 +1270,28 @@ end
 -- is ready it goes first, MP is back up and this stays quiet.
 local TEMP_MP_ITEMS = { 'Dusty Ether', 'Lucid Ether I', 'Lucid Ether II', 'Lucid Ether III', 'Dusty Elixir',
                         'Lucid Elixir I', 'Lucid Elixir II', 'Megalixir' }
+-- Scavenge (1.4.0, Maru-gun audit 2.2): a Ranger whose equipped ammo is down to its last shot (or gone: the game's 216
+-- "You do not have an appropriate ranged weapon equipped") uses Scavenge when it's ready, to find ammo on the ground.
+-- Off with the Job abilities switch (modules.actions); never more than once a minute.
+local function do_scavenge(player)
+    if player.main_job ~= 'RNG' or not settings.modules.actions or recently('scavenge', 60) then return false end
+    local low = recently('no_ammo', 30)
+    if not low then
+        local ok, all = pcall(windower.ffxi.get_items)
+        local eq = ok and type(all) == 'table' and all.equipment
+        if eq and eq.ammo and eq.ammo > 0 and eq.ammo_bag then
+            local ok2, it = pcall(windower.ffxi.get_items, eq.ammo_bag, eq.ammo)
+            low = ok2 and type(it) == 'table' and (it.count or 0) < 2
+        elseif eq and eq.ammo == 0 then low = true end
+    end
+    if not low then return false end
+    local ja = util.ability('Scavenge')
+    if not ja or not util.ability_ready(ja) then return false end
+    mark('scavenge')
+    log('Ammo low: Scavenge')
+    return use_ja(ja, '<me>')
+end
+
 local function do_temp_mp(player)
     local at = tonumber((settings.items or {}).temp_mp) or 0
     if at <= 0 then return false end
@@ -1530,7 +1690,11 @@ local function do_geo(player)
     -- Geo: keep a luopan out.
     if settings.geo.geo ~= '' and not windower.ffxi.get_mob_by_target('pet') then
         local tgt = support.geo_place(player, util.spell(settings.geo.geo))
-        if tgt == 'bt' then
+        local foe = tgt == 'bt' and enemy_of(settings.geo.enemy_of)
+        if foe then
+            if util.dist(foe) > 21.5 then return false end       -- (too far for the spell: CAST_REACH)
+            return try_cast(settings.geo.geo, tostring(foe.id), 'geo on ' .. settings.geo.enemy_of .. "'s " .. (foe.name or 'mob'), player)
+        elseif tgt == 'bt' then
             if party_engaged(player) and battle_target() then
                 if support.geo_hate(player, util.spell(settings.geo.geo), battle_target()) then return true end
                 return try_cast(settings.geo.geo, '<bt>', 'geo', player)
@@ -2069,7 +2233,11 @@ bard.init(settings, state, {
 })
 strat.init(settings, state, {
     log = log, recently = recently, use_ja = use_ja, cast = cast, party_members = party_members,
-    buffs_of = buffs_of, amnesia = amnesia,
+    buffs_of = buffs_of, amnesia = amnesia, now = now, casting = casting,
+    stand = function()          -- (the queued spell waits: stand still, following holds)
+        stop_running()
+        state.casting_until = math.max(state.casting_until or 0, now() + 0.8)
+    end,
 })
 link.init(settings, state, {
     log = log, store = store.save, save_profile = save_profile, load_profile = function(p) load_profile(p) end,
@@ -2167,7 +2335,7 @@ local function tick()
         -- raising, curing and removing ailments come before EasyFarm's actions: a dying party member can't wait for
         -- a gap in its Battle list
         if settings.farm.ef_jobs ~= false and (player.status == 0 or player.status == 1) and can_act(player)
-            and (do_urgent_items(player) or charm.tick(player) or do_raise(player) or do_heal(player) or do_status(player) or do_items(player)) then return end
+            and (strat.run_queue() or do_urgent_items(player) or charm.tick(player) or do_raise(player) or do_heal(player) or do_status(player) or do_items(player)) then return end
         if easyfarm.tick(player) or settings.farm.ef_jobs == false then return end
         ef_gap = true
         state.ef_gap = true                                          -- (vg_finish: no /attackoff holds then)
@@ -2193,8 +2361,16 @@ local function tick()
     if player.main_job == 'SCH' or player.sub_job == 'SCH' then
         state.strat_now = ('%d/%d'):format(strat.charges(player), strat.max_charges(player))
     end
-    if not can_act(player) then return end
-    if strat.run_queue() then return end                             -- the spell that waited for its stratagem
+    state.why = nil
+    if prime_wake(player) then waiting('asleep: equipping a Prime weapon to wake up') return end
+    finish.learn_tick()          -- (measures the finisher's hit 1.5 s after it, busy or not: ws.after is 2.5 s, 1.4.0)
+    if not can_act(player) then
+        local inc = util.incapacitated(player.buffs)
+        if inc then waiting(inc .. ': nothing can be used')
+        elseif busy() then state.why = 'the wait after the last action' end     -- (normal: not kept in the history)
+        return
+    end
+    if strat.run_queue() then waiting('a stratagem is up: its spell goes next') return end
     if alts.mount_sync(player) then return end
     -- Retreat: stop fighting first (the movement step then brings us back).
     if state.retreat and player.status == 1 and not recently('attackoff', 3) then
@@ -2261,7 +2437,7 @@ local function tick()
         ws = function() return do_skillchain(player) or scfollow.tick(player) or do_ws(player) end,
         bursts = function() return sortie.proc(player) or do_burst(player) or mages.finisher(player) or mages.storm(player) or mages.sch(player) end,
         -- (do_temp_mp after do_mana: the free MP - Sublimation: Complete, Convert, Devotion - before a scarce item)
-        abilities2 = function() return engine.run(ctx, pr, normal_filter) or do_mana(player) or do_temp_mp(player) end,
+        abilities2 = function() return engine.run(ctx, pr, normal_filter) or do_mana(player) or do_temp_mp(player) or do_scavenge(player) end,
         -- enfeebling owners: the enfeebler (mages.enfeebler, when enfeebler.on) else do_debuff - never both
         enfeebles = function() return do_dispel(player) or mages.enfeebler(player) or do_debuff(player) end,
         geo = function() return support.radial(player) or do_geo(player) end,
@@ -2311,6 +2487,17 @@ windower.register_event('incoming chunk', function(id, data)
     -- 0x02D "kill message": "<player> defeats <mob>", "<player> gains N experience / capacity points" (with the chain
     -- number). These never come through the 'action message' event, so kills / XP / CP / chains read 0 in his real game
     -- ("farming run saved (0 kills in 24 min)"). Reading what the game sent us - nothing is sent.
+    -- 0x00D "PC update" (1.4.0, Maru-gun audit 2.3): another player's target, for "Geo bubble on X's mob"
+    -- (geo.enemy_of). The 15-bit target index sits at 0x1A after a flag bit (Windower packets/fields.lua); only a
+    -- position update (flags bit 0) carries it, a despawn (bit 5) forgets it. Read only - nothing is sent.
+    if id == 0x00D then
+        if #data >= 0x20 and settings.geo.enemy_of ~= '' then
+            local pc, flags = data:unpack('I', 0x04 + 1), data:byte(0x0A + 1)
+            if math.floor(flags / 32) % 2 == 1 then state.pc_target[pc] = nil
+            elseif flags % 2 == 1 then state.pc_target[pc] = { index = math.floor(data:unpack('H', 0x1A + 1) / 2), at = now() } end
+        end
+        return
+    end
     if id == 0x02D then
         local actor, target = data:unpack('I', 0x04 + 1), data:unpack('I', 0x08 + 1)
         local p1, p2 = data:unpack('I', 0x10 + 1), data:unpack('I', 0x14 + 1)
@@ -2412,16 +2599,47 @@ local ko_msgs = { [6] = true, [20] = true, [97] = true, [113] = true, [406] = tr
 -- the game knows about and we don't) keeps the full wait after the first retry. Owner: this only shortens the lock
 -- cast() set; ja_answered owns the lock after a job ability (cast() clears last_ja, so a message goes to one of them).
 local MA_REFUSED = { [17] = true, [18] = true, [47] = true, [48] = true, [49] = true, [94] = true, [313] = true }
+
+-- Our weapon skill was refused (1.4.0, Maru-gun audit 1.2): 89 / 90 "Unable to use weapon skill", 219 "You cannot see
+-- <target>". The 2 s wait use_ws set was for a weapon skill that never happened: give it back, and hold that weapon
+-- skill (use_ws) until I move, turn or the mob moves - at most WS_HOLD s, longer after each refusal in a row.
+local WS_REFUSED = { [89] = true, [90] = true, [219] = true }
+local WS_HOLD = 3
+local function ws_refused()
+    local lw = state.last_ws
+    if not lw or now() - lw.at > 3 then return end
+    state.last_ws = nil
+    local n = (state.ws_refusals and state.ws_refusals.en == lw.en and now() - state.ws_refusals.at < 15)
+        and state.ws_refusals.n + 1 or 1
+    state.ws_refusals = { en = lw.en, n = n, at = now() }
+    state.ws_hold = { en = lw.en, untl = now() + math.min(10, WS_HOLD * n), x = lw.x, y = lw.y, facing = lw.facing,
+                      tx = lw.tx, ty = lw.ty, mob = lw.mob }
+    if state.busy_until > now() + 0.3 then state.busy_until = now() + 0.3 end
+    wake(state.busy_until)
+    if not recently('ws_refused:' .. lw.en, 10) then
+        mark('ws_refused:' .. lw.en)
+        log(('%s was refused by the game: trying again once I move or turn (or in %d s)'):format(lw.en, math.min(10, WS_HOLD * n)))
+    end
+end
 local function ma_refused(me)
     local lm = state.last_ma
     if not lm or now() - lm.at > 3 then return end
     state.last_ma = nil
+    strat.refused()                        -- (the spell a stratagem waits for goes again after this short wait)
     if recently('ma_refused', 4) then return end
     mark('ma_refused')
     state.attempts[lm.key] = nil           -- (the "just sent it" mark would hold the same spell back 3-6 s more)
     state.casting_until = 0
     if state.busy_until > now() + 1 then state.busy_until = now() + 1 end
     wake(state.busy_until)
+end
+
+-- "Target out of range" (message 4) on our swings although we stand at melee_range (1.4.0, Maru-gun audit 1.4): the
+-- server measures this mob as farther. Step half a yalm closer for this mob (up to 2 yalms), this fight only.
+local function melee_short(target_id)
+    local ms = state.melee_short
+    if ms and ms.id == target_id then ms.extra = math.min(2, ms.extra + 0.5)
+    else state.melee_short = { id = target_id, extra = 0.5 } end
 end
 
 local function cant_see(target_id, me)
@@ -2448,6 +2666,9 @@ windower.register_event('action message', function(actor_id, target_id, actor_in
     -- "Unable to use job ability" / "You must wait longer" / too far...: the ability we just sent isn't coming (1.2)
     if me and actor_id == me.id and JA_REFUSED[message_id] then ja_answered(nil) end
     if me and actor_id == me.id and MA_REFUSED[message_id] then ma_refused(me) end
+    if me and actor_id == me.id and WS_REFUSED[message_id] then ws_refused() end
+    if me and actor_id == me.id and message_id == 4 then melee_short(target_id) end
+    if me and actor_id == me.id and message_id == 216 then mark('no_ammo') end     -- (do_scavenge)
     if me and actor_id == me.id and CANT_SEE_MSGS[message_id] then cant_see(target_id, me) end
     -- one of our songs wore off us / was dispelled (vg_bard keeps its song slots like Singer)
     if me and target_id == me.id and song_gone_msgs[message_id] then bard.on_lost(p1) end
@@ -2533,13 +2754,27 @@ windower.register_event('action', function(act)
             end
         elseif act.category == 4 then
             state.casting_until = 0                                 -- cast finished: free to move
-            -- the after-finish wait: 2.5 s as before, or cast.tail when that is shorter (audit 1.4 - the setting
-            -- used to be undone here for every cast that finished)
-            local tail = tonumber(settings.cast.tail) or 3
-            state.busy_until = now() + math.max(0, math.min(2.5, tail))
-            wake(state.busy_until)                                  -- (the pass right when the wait ends, 1.3)
+            -- the after-finish wait (1.4.0, Maru-gun audit 1.1): Maru-gun's traces lost 52 of 784 commands sent 2.50-
+            -- 2.56 s after a spell finished and none from 2.56 s, so cast.after (2.8 s) - or cast.tail when that is
+            -- shorter (audit 1.4: the setting used to be undone here); Geo- / Indi- spells need cast.after_geo (3.5 s:
+            -- commands ~2.6 s after one were dropped or refused).
             local spell = res.spells[act.param]
+            local tail = tonumber(settings.cast.tail) or 3
+            local after = math.min(tonumber(settings.cast.after) or 2.8, tail)
+            if spell and (spell.type == 'Geomancy' or spell.skill == 44) then after = tonumber(settings.cast.after_geo) or 3.5 end
+            state.busy_until = now() + math.max(0, after)
+            wake(state.busy_until)                                  -- (the pass right when the wait ends, 1.3)
             state.cast_done = { at = now(), en = spell and spell.en or '?' }   -- (after-cast gap, 1.4)
+            -- a -na / Erase / Esuna that "has no effect" (1.4.0, Maru-gun audit 2.5): the party buff list still shows
+            -- an ailment that is already gone (it lags the spell). Not cast again on that member for NA_HOLD s, until
+            -- the list has caught up (do_status reads na_hold).
+            if spell and (spell.en:find('na$') or spell.en == 'Erase') then
+                for _, t in ipairs(act.targets or {}) do
+                    local a1 = t.actions and t.actions[1]
+                    local mb = a1 and no_effect_msgs[a1.message] and windower.ffxi.get_mob_by_id(t.id)
+                    if mb and mb.name then state.na_hold[spell.en .. '>' .. mb.name:lower()] = now() + NA_HOLD end
+                end
+            end
             -- one of my cures landed: learn how much it heals on this job (vg_cure)
             if spell and cure.DEFAULT[spell.en] then
                 local cc = state.cure_cast
@@ -2587,7 +2822,9 @@ windower.register_event('action', function(act)
                 end
             end
         elseif act.category == 3 or act.category == 6 or act.category == 5 then
-            state.busy_until = now() + 1.5
+            -- (our weapon skill: ws.after, 2.5 s - Maru-gun's traces: job abilities within ~2 s of a landed weapon skill
+            -- are refused or silently dropped, 1.4.0; it was 1.5 s)
+            state.busy_until = now() + (act.category == 3 and (tonumber(settings.ws.after) or 2.5) or 1.5)
             local what = act.category == 6 and res.job_abilities[act.param] or act.category == 3 and res.weapon_skills[act.param]
             note_next_action(what or { en = act.category == 5 and 'item' or '?' })
             -- our job ability landed: only the settle wait (1.2) when it's the one Vanguard sent, else the 1.5 s
@@ -2724,6 +2961,8 @@ windower.register_event('ipc message', function(msg)
     if dmob then share.on_debuff(tonumber(dmob), dspell, dwhat) return end
     local cfrom, ctarget, csecs = msg:match('^vg_cure (%S+) (%S+) (%d+)$')
     if cfrom then share.on_cure(player, cfrom, ctarget, csecs) return end
+    local rfrom, rtarget = msg:match('^vg_raise (%S+) (%S+)$')
+    if rfrom then share.on_raise(player, rfrom, rtarget) return end
     local ufrom, utarget, usecs = msg:match('^vg_unseen (%S+) (%S+) (%d+)$')
     if ufrom then share.on_unseen(player, ufrom, utarget, usecs) return end
     local gfrom, gwhat, garg = msg:match('^vg_gear (%S+) (%a+) (.+)$')
@@ -3038,6 +3277,9 @@ windower.register_event('addon command', function(cmd, ...)
         local player = windower.ffxi.get_player()
         local done, why = quick.act(player, args[1], args[2], table.concat(args, ' ', 3))
         if not done then log('Quick button: ' .. tostring(why)) end
+    elseif cmd == 'why' then
+        if state.why then log('Waiting now: ' .. state.why) else log('Not waiting on anything right now.') end
+        for _, w in ipairs(state.why_hist) do log(('  %4.0f s ago: %s'):format(now() - w.at, w.text)) end
     elseif cmd == 'stats' then
         if (args[1] or ''):lower() == 'reset' then stats.reset() log('Session stats reset') end
         local t = stats.get()

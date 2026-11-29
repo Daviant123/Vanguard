@@ -274,17 +274,77 @@ function strat.before_cast(spell, target, why)
     local ja = strat.has(name, set)
     h.log(('%s for %s%s'):format(name, spell.en, emergency and ' (emergency)' or ''))
     h.use_ja(ja, '<me>')
-    state.strat_queue = { spell = spell, target = target, why = why, at = clock() }
+    -- (a second stratagem for the same spell - Accession then Perpetuance on Regen V - keeps the first one's start and
+    -- buffs, so the hold below covers both)
+    local old = state.strat_queue
+    local same = old and old.spell.en == spell.en and old.target == target
+    local buffs = same and old.buffs or {}
+    buffs[#buffs + 1] = BUFF[name]
+    state.strat_queue = { spell = spell, target = target, why = why, at = same and old.at or clock(), buffs = buffs,
+                          ja_at = clock(), sends = 0 }
+    state.casting_until = math.max(state.casting_until or 0, h.now() + 1.6)      -- (stand still for the spell)
     return true
 end
 
--- Cast the spell that waited for its stratagem. Returns true when it acted.
+-- The spell a stratagem was used for (his report 2026-11-28: "the scholar struggled to do accession and perpetuance
+-- without getting interrupted and casting something else"). The queue used to be cleared before the spell was tried,
+-- so when the try didn't go out - still moving from following (cast() stops and waits 0.5 s), the game's "You must
+-- wait longer" after the ability, the MP reserve - the spell was forgotten, the stratagem stayed up, and the next
+-- white spell (a plain Cure, someone else's buff) used it up. Now (one owner: only before_cast sets the queue, only
+-- this clears it) the queue stays until the spell has used the stratagem up: until then this pass belongs to it -
+-- nothing else is cast, and the character stands still (no following off mid-chain).
+-- Ends: the stratagem's buff is gone after the spell went (used up: done), the buff never showed (the ability didn't
+-- happen: the spell is still cast once, plain), HOLD_SECS without success, or SEND_TRIES sends.
+local HOLD_SECS, SEND_TRIES = 8, 3
+local function strat_up(q, player)
+    for _, id in ipairs(q.buffs or {}) do
+        if util.has_buff(player.buffs, id) then return true end
+    end
+    return false
+end
+
+function strat.pending() return state.strat_queue ~= nil end
+
+-- The game refused our last spell before it began (Vanguard.lua ma_refused): if it was the queued one, it may go
+-- again as soon as the refusal's short wait is over (not after its whole cast time).
+function strat.refused()
+    local q = state.strat_queue
+    if q and q.sent_at then q.refused = true end
+end
+
+-- Returns true when this pass belongs to the queued spell (it was sent, or it is waiting for its moment).
 function strat.run_queue()
     local q = state.strat_queue
     if not q then return false end
-    if clock() - q.at > 8 then state.strat_queue = nil return false end
-    state.strat_queue = nil
-    return h.cast(q.spell, q.target, q.why)
+    local player = windower.ffxi.get_player()
+    local t = clock()
+    if not player or t - q.at > HOLD_SECS then
+        state.strat_queue = nil
+        if player then h.log(('%s: gave up waiting to cast it after its stratagem'):format(q.spell.en)) end
+        return false
+    end
+    local up = strat_up(q, player)
+    if up then q.seen = true end
+    if q.sent_at then
+        if not up and (q.seen or t - q.sent_at > 1) then state.strat_queue = nil return false end   -- used up: done
+        if h.casting() or t < (state.busy_until or 0) then return true end                    -- its cast is running
+        if q.sends >= SEND_TRIES then state.strat_queue = nil return false end
+        if not q.refused and t - q.sent_at < (q.spell.cast_time or 2) + 0.5 then return true end   -- (an answer may still come)
+        q.refused = nil
+        -- the spell went but the stratagem is still up: the game refused it - send it again
+    elseif not up and not q.seen and t - (q.ja_at or q.at) > 2 then
+        -- the stratagem never showed (refused, or no charge after all): the spell goes once, plain
+        state.strat_queue = nil
+        h.cast(q.spell, q.target, q.why)
+        return true
+    end
+    h.stand()                                        -- (still for the spell: following waits)
+    if t < (state.busy_until or 0) then return true end
+    if h.cast(q.spell, q.target, q.why) then
+        if state.strat_queue == q then q.sent_at = clock(); q.sends = q.sends + 1 end
+        -- (cast() can have used another stratagem first: that one's queue entry carries on)
+    end
+    return true
 end
 
 ------------------------------------------------------------------------
