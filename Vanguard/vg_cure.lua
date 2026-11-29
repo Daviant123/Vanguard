@@ -140,7 +140,10 @@ function cure.set_off(name, off)
     for _, list in ipairs(cure.ALL) do
         for _, n in ipairs(list) do if set[n:lower()] then out[#out + 1] = n end end
     end
-    util.job_set(S.cure_off, job(), table.concat(out, ','))
+    -- (an empty list is kept as ',': Windower's settings file saves '' as an empty tag and reads it back as a table,
+    -- which made "Mismatched setting types for key 'whm': string table" warnings at every save - his screenshot
+    -- 2026-11-28. ',' reads as no names.)
+    util.job_set(S.cure_off, job(), #out > 0 and table.concat(out, ',') or ',')
 end
 
 -- the tiers of a family this character can cast right now (learned, job / level, MP, recast), smallest first
@@ -408,6 +411,20 @@ end
 
 function cure.init(settings, runtime_state, helpers)
     S, state, h = settings, runtime_state, helpers
+    cure.repair()
+end
+
+-- An empty cure_off / cure_learn entry that came back from the settings file as an (empty) table: made a string
+-- again (see set_off), so the file stops warning about mismatched types. Called at load and after each reload.
+function cure.repair()
+    for _, key in ipairs({ 'cure_off', 'cure_learn' }) do
+        local t = S and S[key]
+        if type(t) == 'table' then
+            for k, v in pairs(t) do
+                if type(v) == 'table' then rawset(t, k, key == 'cure_off' and ',' or ';') end
+            end
+        end
+    end
 end
 
 return cure

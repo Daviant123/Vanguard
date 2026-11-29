@@ -1,6 +1,6 @@
 _addon.name = 'Vanguard'
 _addon.author = 'Daviant'
-_addon.version = '1.4.1'
+_addon.version = '1.4.2'
 _addon.commands = {'vanguard', 'vg'}
 
 --[[
@@ -3028,6 +3028,7 @@ local function farm_key(on, key)
 end
 
 windower.register_event('load', function()
+    cure.repair()                      -- (empty settings entries read back as tables: strings again, 1.4.1)
     bridge.start(settings)
     if settings.keys then bind_keys(true) end
     quick.hk_bind_all(true)
