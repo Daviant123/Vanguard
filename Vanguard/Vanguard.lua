@@ -1,6 +1,6 @@
 _addon.name = 'Vanguard'
 _addon.author = 'Daviant'
-_addon.version = '1.4.0'
+_addon.version = '1.4.1'
 _addon.commands = {'vanguard', 'vg'}
 
 --[[
@@ -2264,19 +2264,9 @@ alts.init(settings, state, {
     try_cast = try_cast, party_engaged = party_engaged,
 })
 
-local function tick()
-    local player = windower.ffxi.get_player()
-    if not player then state.tick_player = nil return end
-    state.tick_player = player
-    -- am I moving? (my own position, pass to pass: also when he walks the character himself)
-    do
-        local me = windower.ffxi.get_mob_by_target('me')
-        if me and me.x then
-            local lp = state.last_pos
-            if lp and (math.abs(me.x - lp.x) > 0.05 or math.abs(me.y - lp.y) > 0.05) then state.moved_at = now() end
-            state.last_pos = { x = me.x, y = me.y }
-        end
-    end
+-- What runs every pass before the decisions: route, resume, stats, farming upkeep, HUD, broadcasts (a helper since
+-- 1.4.0, so tick stays well under LuaJIT's 60-upvalue limit - see gate)
+local function housekeeping(player)
     record_route()
     -- reloaded while running: carry on (farming too: a new run from the same camp), and forget the marker
     if resuming then
@@ -2311,6 +2301,47 @@ local function tick()
     hud.draw()
     hud.draw_tp()
     travel.broadcast(player)
+end
+
+-- The checks before any decision (in its own function since 1.4.0: LuaJIT allows a function at most 60 upvalues and
+-- tick had reached 64 - "function at line ... has more than 60 upvalues", the addon wouldn't load in game). True =
+-- nothing more this pass.
+local function gate(player)
+    safety.watch(player)
+    safety.auto_defense(player)
+    if player.main_job == 'SCH' or player.sub_job == 'SCH' then
+        state.strat_now = ('%d/%d'):format(strat.charges(player), strat.max_charges(player))
+    end
+    state.why = nil
+    if prime_wake(player) then waiting('asleep: equipping a Prime weapon to wake up') return true end
+    finish.learn_tick()          -- (measures the finisher's hit 1.5 s after it, busy or not: ws.after is 2.5 s, 1.4.0)
+    if not can_act(player) then
+        local inc = util.incapacitated(player.buffs)
+        if inc then waiting(inc .. ': nothing can be used')
+        elseif busy() then state.why = 'the wait after the last action' end     -- (normal: not kept in the history)
+        return true
+    end
+    if strat.run_queue() then waiting('a stratagem is up: its spell goes next') return true end
+    return false
+end
+
+-- MP and ammo upkeep after the job abilities (one upvalue for tick instead of three, see gate)
+local function do_upkeep(player) return do_mana(player) or do_temp_mp(player) or do_scavenge(player) end
+
+local function tick()
+    local player = windower.ffxi.get_player()
+    if not player then state.tick_player = nil return end
+    state.tick_player = player
+    -- am I moving? (my own position, pass to pass: also when he walks the character himself)
+    do
+        local me = windower.ffxi.get_mob_by_target('me')
+        if me and me.x then
+            local lp = state.last_pos
+            if lp and (math.abs(me.x - lp.x) > 0.05 or math.abs(me.y - lp.y) > 0.05) then state.moved_at = now() end
+            state.last_pos = { x = me.x, y = me.y }
+        end
+    end
+    housekeeping(player)
     if not settings.enabled then return end
     -- the Job tab's "Walk up to the mob" (assist.approach_mode): always / never, or back to what the role says
     do
@@ -2356,21 +2387,7 @@ local function tick()
         run_movement(player)
         support.roll_walk_tick(player)
     end
-    safety.watch(player)
-    safety.auto_defense(player)
-    if player.main_job == 'SCH' or player.sub_job == 'SCH' then
-        state.strat_now = ('%d/%d'):format(strat.charges(player), strat.max_charges(player))
-    end
-    state.why = nil
-    if prime_wake(player) then waiting('asleep: equipping a Prime weapon to wake up') return end
-    finish.learn_tick()          -- (measures the finisher's hit 1.5 s after it, busy or not: ws.after is 2.5 s, 1.4.0)
-    if not can_act(player) then
-        local inc = util.incapacitated(player.buffs)
-        if inc then waiting(inc .. ': nothing can be used')
-        elseif busy() then state.why = 'the wait after the last action' end     -- (normal: not kept in the history)
-        return
-    end
-    if strat.run_queue() then waiting('a stratagem is up: its spell goes next') return end
+    if gate(player) then return end
     if alts.mount_sync(player) then return end
     -- Retreat: stop fighting first (the movement step then brings us back).
     if state.retreat and player.status == 1 and not recently('attackoff', 3) then
@@ -2437,7 +2454,7 @@ local function tick()
         ws = function() return do_skillchain(player) or scfollow.tick(player) or do_ws(player) end,
         bursts = function() return sortie.proc(player) or do_burst(player) or mages.finisher(player) or mages.storm(player) or mages.sch(player) end,
         -- (do_temp_mp after do_mana: the free MP - Sublimation: Complete, Convert, Devotion - before a scarce item)
-        abilities2 = function() return engine.run(ctx, pr, normal_filter) or do_mana(player) or do_temp_mp(player) or do_scavenge(player) end,
+        abilities2 = function() return engine.run(ctx, pr, normal_filter) or do_upkeep(player) end,
         -- enfeebling owners: the enfeebler (mages.enfeebler, when enfeebler.on) else do_debuff - never both
         enfeebles = function() return do_dispel(player) or mages.enfeebler(player) or do_debuff(player) end,
         geo = function() return support.radial(player) or do_geo(player) end,
