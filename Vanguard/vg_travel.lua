@@ -45,7 +45,7 @@ function travel.on_lstate(player, from, flags)
     state.leader_lstate_at = clock()
 end
 
--- 1.5.4 (his report 2026-11-30, "verin keeps resting and i do not know why"): the leader's "resting" only counts while
+-- 1.5.4 (his report 2026-11-30, "my alt keeps resting and i do not know why"): the leader's "resting" only counts while
 -- it keeps being repeated (every 10 s); a leader that stopped Vanguard or zoned mid-rest no longer keeps alts sitting
 local function leader_resting()
     return state.leader_rest and state.leader_lstate_at ~= nil and clock() - state.leader_lstate_at < 25
