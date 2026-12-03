@@ -1,6 +1,6 @@
 _addon.name = 'Vanguard'
 _addon.author = 'Daviant'
-_addon.version = '1.4.2'
+_addon.version = '1.6.0'
 _addon.commands = {'vanguard', 'vg'}
 
 --[[
@@ -61,6 +61,9 @@ local stats = require('vg_stats')
 local crash = require('vg_crash')
 local warp = require('vg_warp')
 local finish = require('vg_finish')
+local mirror = require('vg_mirror')        -- menu mirroring (1.5.0; packets allowed for it by him)
+local scan = require('vg_scan')            -- widescan NMs (1.5.0; read only)
+local sortiemap = require('vg_sortiemap')  -- the Sortie overlay (1.5.1; read only)
 local farm = require('vg_farm')
 local trials = require('vg_trials')
 crash.init(bridge)
@@ -180,7 +183,7 @@ local defaults = {
     farm = { targets = '', ignore = '', claim = 'unclaimed', aggro_first = true, range = 20, stay = false, respawn = 0,
              f_unclaimed = true, f_party = true, f_claimed = false, detect = 0, pull_hp = 50,   -- (EasyFarm engine: no new mob under this HP%; 0 = off)
              gcd = 1000, engage = true,
-             engine = 'easyfarm', approach_wait = 0, ef_jobs = true,   -- ef_jobs: the job's features in EasyFarm's gaps   -- approach_wait: seconds before walking to the mob (0-5)   -- 'easyfarm' (vg_easyfarm: EasyFarm's engine) or 'vanguard' (vg_farm's own)
+             engine = 'easyfarm', approach_wait = 0, ef_jobs = true, merged = false,   -- merged: vg_merge160 done (1.6.0)   -- ef_jobs: the job's features in EasyFarm's gaps   -- approach_wait: seconds before walking to the mob (0-5)   -- 'easyfarm' (vg_easyfarm: EasyFarm's engine) or 'vanguard' (vg_farm's own)
              rest_hp = false, rest_hp_low = 50, rest_hp_high = 100, rest_mp = false, rest_mp_low = 50, rest_mp_high = 100,
              follow = '', follow_dist = 5,
              ws_use = 'list',   -- Battles: 'list' = the Weaponskill list, 'chain' = AutoSkillchain's chain wins while farming
@@ -245,7 +248,15 @@ local defaults = {
     -- enemy_of (1.4.0, Maru-gun audit 2.3; '' = off): an enemy Geo bubble goes on the mob this party member (the tank)
     -- is fighting - read from the game, no /assist needed - instead of my battle target
     geo = { indi = '', geo = '', geo_target = 'bt', entrust = '', full_circle_range = 15, hate_first = true, party_mp = 40,
-            indi_engaged = false, enemy_of = '' },
+            indi_engaged = false, enemy_of = '',
+            -- shift (1.5.0; 0 = off): a party Geo bubble lands this many yalms (at most 8) from its target toward
+            -- shift_to ('mob' = the battle target, 'leader'), so it covers the fighters while the Geomancer stays
+            -- back. He allowed this one packet change (the cast's own offset, CLAUDE.md).
+            shift = 0, shift_to = 'mob' },
+    mirror = { on = false },              -- menu mirroring (vg_mirror, 1.5.0): //vg mirror on|off
+    -- widescan NMs (vg_scan, 1.5.0): watch '' = the Sortie bosses; say = also in chat (off since 1.5.3: SortiePlus's
+    -- own widescan tracking made it spam)
+    scan = { watch = '', say = false },
     debuff = { list = 'Dia II', retries = 1 },
     -- Enfeebler mode (vg_mages, 1.2.0, Silmaril audit 1.3; off by default): keep up to count mobs enfeebled. mobs =
     -- names it may take ('' = any mob fighting the party); pull = also unclaimed mobs within range (yalms) to fill the
@@ -260,6 +271,7 @@ local defaults = {
     -- alt overview box on the leader's screen; tp = the party TP / battle target HP box (1.2.0, Silmaril audit 2.8,
     -- off by default) at tp_x / tp_y
     hud = { x = 20, y = 320, tp = false, tp_x = 20, tp_y = 220 },
+    sortie_map = { on = true, x = 20, y = 420 },   -- the Sortie overlay (vg_sortiemap, 1.5.1): only in Sortie
     keys = false,                         -- //vg keys on: Ctrl+F1..F6 hotkeys for alt orders
     setups = {},                          -- //vg setup save|load <name>: named team setups
     share = { emergency = 35 },           -- other healers still cure a member below this HP%
@@ -375,7 +387,20 @@ local function fix_listed_entries()
 end
 fix_listed_entries()
 local old_update = take_old_update_section()
-local settings = config.load(defaults)
+-- 1.5.5 (a player's screenshot 2026-12-02: "libs/config.lua:99: XML error, line 891: Mismatched tag ending: </cor>",
+-- Vanguard would not load at all): a settings.xml that can't be read is put aside as settings_broken_<time>.xml
+-- (kept, so it can be sent in or mended) and Vanguard starts with a fresh one instead of stopping
+local function load_settings()
+    local ok, loaded = pcall(config.load, defaults)
+    if ok then return loaded end
+    local dir = (windower.addon_path or '') .. 'data/'
+    local aside = ('settings_broken_%s.xml'):format(os.date('%Y%m%d_%H%M%S'))
+    os.rename(dir .. 'settings.xml', dir .. aside)
+    windower.add_to_chat(167, ('Vanguard: the settings file could not be read (%s). It was put aside as data/%s and '
+        .. 'Vanguard starts with fresh settings.'):format(tostring(loaded):gsub('^.-XML error', 'XML error'), aside))
+    return config.load(defaults)
+end
+local settings = load_settings()
 store.tidy(settings)   -- no lists where text belongs (vg_store: they made every save crash)
 if old_update then
     if old_update.repo then settings.updater.repo = old_update.repo end
@@ -1944,10 +1969,10 @@ local function action_owner(a)
             if what == name and who == want then return 'the Buffs tab' end
         end
     end
-    if easyfarm.active() then
-        for _, l in ipairs(blist.LISTS) do
+    for _, l in ipairs(blist.LISTS) do                               -- (1.6.0: the rules run everywhere)
+        if l ~= 'pull' and l ~= 'trusts' then
             for _, e in ipairs(blist.get(l)) do
-                if tonumber(e.on) == 1 and tostring(e.n):lower() == name then return ("EasyFarm's %s list"):format(l) end
+                if tonumber(e.on) == 1 and tostring(e.n):lower() == name then return ("the Combat tab's %s rules"):format(l) end
             end
         end
     end
@@ -2231,6 +2256,9 @@ bard.init(settings, state, {
         return false
     end,
 })
+mirror.init(settings, state, { log = log, save = function() store.save(settings) end })
+scan.init(settings, state, { log = log, recently = recently, mark = mark, save = function() store.save(settings) end })
+sortiemap.init(settings, state, { log = log, recently = recently, mark = mark, save = function() store.save(settings) end })
 strat.init(settings, state, {
     log = log, recently = recently, use_ja = use_ja, cast = cast, party_members = party_members,
     buffs_of = buffs_of, amnesia = amnesia, now = now, casting = casting,
@@ -2268,6 +2296,16 @@ alts.init(settings, state, {
 -- 1.4.0, so tick stays well under LuaJIT's 60-upvalue limit - see gate)
 local function housekeeping(player)
     record_route()
+    -- 1.6.0: trusts / resting / follow move from Farming to one place each, once per character (vg_merge160); here,
+    -- with the character logged in, so it lands in his own section of the settings file
+    if not state.merged160 then
+        state.merged160 = true
+        local said, changed = require('vg_merge160').run(settings)
+        if changed then
+            if #said > 0 then log('Vanguard 1.6.0 moved: ' .. table.concat(said, '; ')) end
+            store.save(settings)
+        end
+    end
     -- reloaded while running: carry on (farming too: a new run from the same camp), and forget the marker
     if resuming then
         resuming = false
@@ -2300,6 +2338,7 @@ local function housekeeping(player)
     hud.send(player)
     hud.draw()
     hud.draw_tp()
+    sortiemap.draw()
     travel.broadcast(player)
 end
 
@@ -2367,7 +2406,8 @@ local function tick()
         -- a gap in its Battle list
         if settings.farm.ef_jobs ~= false and (player.status == 0 or player.status == 1) and can_act(player)
             and (strat.run_queue() or do_urgent_items(player) or charm.tick(player) or do_raise(player) or do_heal(player) or do_status(player) or do_items(player)) then return end
-        if easyfarm.tick(player) or settings.farm.ef_jobs == false then return end
+        -- (1.6.0: the job's own turn always follows - it is how the character fights now; farm.ef_jobs is no more)
+        if easyfarm.tick(player) then return end
         ef_gap = true
         state.ef_gap = true                                          -- (vg_finish: no /attackoff holds then)
     else
@@ -2428,18 +2468,19 @@ local function tick()
     -- a bard's songs come right after raise / cures / status removal (Singer's order): behind steps, Elegy and the rest
     -- the Troubadour minute ran out before the songs were done (2026-10-18)
     local function bard_first() return player.main_job == 'BRD' and (do_songs(player) or support.pianissimo(player)) end
-    -- (with EasyFarm's engine in charge, ef_gap: no assist / pull / rest / farming of our own; the weapon skill and
-    -- trusts only when its Weaponskill / Trusts lists are empty)
+    -- (with EasyFarm's engine in charge, ef_gap: no assist / pull / rest / farming of our own; the Combat tab's rules are
+    -- run by the engine then, so not here too; the weapon skill only when the Weaponskill rules are empty)
     local function vg_only(f) return function(...) if ef_gap then return false end return f(...) end end
     local function unless_list(list, f)
         return function(...)
             if ef_gap and blist.any(list) then return false end
-            -- (AutoSkillchain picked in Battles: EasyFarm's Weaponskill state sends it, not twice)
+            -- (AutoSkillchain picked: the engine's Weaponskill state sends it, not twice)
             if ef_gap and list == 'ws' and wschain.in_charge(windower.ffxi.get_mob_by_target('t')) then return false end
             return f(...)
         end
     end
-    local do_assist, do_rest, do_ws, do_trusts = vg_only(do_assist), vg_only(do_rest), unless_list('ws', do_ws), unless_list('trusts', do_trusts)
+    -- (1.6.0: trusts are the Team tab's list, called while farming too - the engine has no trust list any more)
+    local do_assist, do_rest, do_ws = vg_only(do_assist), vg_only(do_rest), unless_list('ws', do_ws)
     local farm_pull, farm_tick, blist_tick = vg_only(farm.pull), vg_only(farm.tick), vg_only(blist.tick)
     -- the twelve groups, in the order picked for this job (the Job tab's Priority box)
     local groups = {
@@ -2500,7 +2541,39 @@ end)
 ------------------------------------------------------------------------
 -- Events: party buffs, actions, chat, zoning
 ------------------------------------------------------------------------
+-- Geo bubble shift (1.5.0, geo.shift): a party Geo- spell's cast packet (0x01A, category 3) gets an offset so the
+-- luopan lands geo.shift yalms from its target toward the mob (or the leader) - the same field the game itself fills
+-- when a Geomancer moves the sub-target. Only party bubbles (an enemy bubble sits on the mob anyway), only with a
+-- target to aim at, at most 8 yalms and 1 yalm short of it. Returns the changed packet or nil.
+local function geo_shift(data)
+    local n = math.min(8, tonumber(settings.geo.shift) or 0)
+    if n <= 0 or #data < 0x1C or data:unpack('H', 0x0A + 1) ~= 3 then return nil end
+    local sp = res.spells[data:unpack('H', 0x0C + 1)]
+    if not sp or not sp.en:find('^Geo%-') or util.targets(sp, 'Enemy') then return nil end
+    local tgt = windower.ffxi.get_mob_by_id(data:unpack('I', 0x04 + 1))
+    if not tgt or tgt.is_npc and tgt.spawn_type ~= 14 then return nil end
+    local player = windower.ffxi.get_player()
+    local to = settings.geo.shift_to == 'leader' and player and leader_mob(player) or battle_target()
+    if not to or not to.x or not tgt.x then return nil end
+    local dx, dy = to.x - tgt.x, to.y - tgt.y
+    local d = math.sqrt(dx * dx + dy * dy)
+    local k = math.min(n, d - 1)
+    if k < 0.5 then return nil end
+    return data:sub(1, 0x10) .. ('f'):pack(dx / d * k) .. ('f'):pack(0) .. ('f'):pack(dy / d * k) .. data:sub(0x1C + 1)
+end
+
+windower.register_event('outgoing chunk', function(id, original, modified, injected, blocked)
+    if blocked then return end
+    mirror.outgoing(id, modified or original, injected)          -- (read only: told to the others)
+    if id == 0x01A and not injected then
+        local out = geo_shift(modified or original)
+        if out then return out end
+    end
+end)
+
 windower.register_event('incoming chunk', function(id, data)
+    mirror.incoming(id, data)          -- (menu mirroring: our own menu / shop opened - read only)
+    scan.incoming(id, data)            -- (widescan list / track - read only)
     -- 0x02D "kill message": "<player> defeats <mob>", "<player> gains N experience / capacity points" (with the chain
     -- number). These never come through the 'action message' event, so kills / XP / CP / chains read 0 in his real game
     -- ("farming run saved (0 kills in 24 min)"). Reading what the game sent us - nothing is sent.
@@ -2935,6 +3008,7 @@ windower.register_event('incoming text', function(original, modified, mode)
     if settings.modules.farm then farm.on_text(original) end
     trials.on_text(original)
     sortie.on_text(original)
+    if sortie.active() then sortiemap.on_text(original or '') end
     local inviter = original:match('(%a+) invites you to')
     if inviter then
         local player = windower.ffxi.get_player()
@@ -2948,6 +3022,7 @@ windower.register_event('zone change', function(new_id, old_id)
     warp.on_zone()
     farm.on_zone(new_id, old_id)
     sortie.on_zone(new_id)
+    sortiemap.on_zone() scan.on_zone()
     state.party_buffs, state.debuffs, state.burst = {}, {}, nil
     bard.on_zone()
     state.sc = { target = 0, step = 0, time = 0 }
@@ -2966,6 +3041,8 @@ windower.register_event('zone change', function(new_id, old_id)
 end)
 
 windower.register_event('ipc message', function(msg)
+    if msg:sub(1, 10) == 'vg_mirror|' then mirror.on_ipc(msg) return end
+    if msg:sub(1, 8) == 'vg_scan ' then scan.on_ipc(msg) return end
     local player = windower.ffxi.get_player()
     if not player then return end
     local to, from, text = msg:match('^vg_alert (%S+) ([^|]+)|(.+)$')
@@ -3055,7 +3132,7 @@ windower.register_event('unload', function()
     -- running (or farming) when unloaded: carry on if it's loaded again within 90 s (a reload)
     settings.resume_until = settings.enabled and (os.time() + 90) or 0
     pcall(store.save, settings)
-    stop_running() bridge.stop() hud.destroy()
+    stop_running() bridge.stop() hud.destroy() sortiemap.destroy()
     if settings.keys then bind_keys(false) end
     quick.hk_bind_all(false)
     farm_key(false)
@@ -3295,6 +3372,12 @@ windower.register_event('addon command', function(cmd, ...)
         local player = windower.ffxi.get_player()
         local done, why = quick.act(player, args[1], args[2], table.concat(args, ' ', 3))
         if not done then log('Quick button: ' .. tostring(why)) end
+    elseif cmd == 'mirror' then
+        mirror.command(args)
+    elseif cmd == 'scan' then
+        scan.command(args)
+    elseif cmd == 'sortiemap' then
+        sortiemap.command(args)
     elseif cmd == 'why' then
         if state.why then log('Waiting now: ' .. state.why) else log('Not waiting on anything right now.') end
         for _, w in ipairs(state.why_hist) do log(('  %4.0f s ago: %s'):format(now() - w.at, w.text)) end

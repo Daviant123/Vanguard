@@ -42,7 +42,15 @@ function travel.on_lstate(player, from, flags)
     state.leader_sneak = flags:sub(1, 1) == '1'
     state.leader_invis = flags:sub(2, 2) == '1'
     state.leader_rest = flags:sub(3, 3) == '1'
+    state.leader_lstate_at = clock()
 end
+
+-- 1.5.4 (his report 2026-11-30, "verin keeps resting and i do not know why"): the leader's "resting" only counts while
+-- it keeps being repeated (every 10 s); a leader that stopped Vanguard or zoned mid-rest no longer keeps alts sitting
+local function leader_resting()
+    return state.leader_rest and state.leader_lstate_at ~= nil and clock() - state.leader_lstate_at < 25
+end
+travel.leader_resting = leader_resting
 
 ------------------------------------------------------------------------
 -- Alt side
@@ -101,7 +109,14 @@ function travel.tick(player)
         if state.leader_sneak and not has(player.buffs, SNEAK) and apply(player, SNEAK) then return true end
         if state.leader_invis and not has(player.buffs, INVIS) and apply(player, INVIS) then return true end
     end
-    if S.alts.restsync and state.leader_rest and not state.running then
+    -- sat down with the leader, then got up for something else (a spell to cast, a cure): that pass wins, and we don't
+    -- sit again for a minute - before, a buffing healer sat, stood, cast and sat again every 6 s
+    if state.rest_synced then
+        if h.recently('restsync', 4) then return true end        -- (sitting down takes a moment: wait, cast nothing)
+        state.rest_synced = false
+        h.mark('restsync_up')
+    end
+    if S.alts.restsync and leader_resting() and not state.running and not h.recently('restsync_up', 60) then
         local v = player.vitals or {}
         local need = (v.hpp or 100) < 95 or ((v.max_mp or 0) > 0 and (v.mpp or 100) < 95)
         if need and not h.recently('restsync', 6) then
@@ -117,7 +132,7 @@ end
 
 -- While resting: stand up when the leader does (only if we sat down with it).
 function travel.rest_stand(player)
-    if not state.rest_synced or state.leader_rest then return false end
+    if not state.rest_synced or leader_resting() then return false end
     if h.recently('reststand', 4) then return true end
     h.mark('reststand')
     windower.send_command('input /heal off')

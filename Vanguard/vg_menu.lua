@@ -224,7 +224,12 @@ function menu.config(settings)
                   ws_after = tonumber((settings.ws or {}).after) or 2.5,
                   prime_wake = type(settings.heal.prime_wake) == 'string' and settings.heal.prime_wake or '',
                   geo_enemy_of = type(settings.geo.enemy_of) == 'string' and settings.geo.enemy_of or '',
-                  songs_call = type(settings.songs.call) == 'string' and settings.songs.call or '' },
+                  songs_call = type(settings.songs.call) == 'string' and settings.songs.call or '',
+                  -- 1.5.0 (Control 2.3.0): menu mirroring, the Geo bubble shift, the widescan watch list
+                  mirror_on = (settings.mirror or {}).on == true, geo_shift = tonumber(settings.geo.shift) or 0,
+                  geo_shift_to = settings.geo.shift_to == 'leader' and 'leader' or 'mob',
+                  scan_watch = type((settings.scan or {}).watch) == 'string' and settings.scan.watch or '',
+                  sortie_map = (settings.sortie_map or {}).on ~= false },     -- the Sortie overlay (1.5.1)
         rest = settings.rest, mana = text_entries(settings.mana, { 'devotion_to' }), cleanse = settings.cleanse,
         cleanse_skip = util.split(settings.cleanse.skip, ','),
         songs_when = settings.songs.when,

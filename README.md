@@ -54,6 +54,15 @@ talk to each other and to the app only on your own PC (Windower's IPC and a loca
 
 ---
 
+## New in 1.5.0
+
+- Menu mirror (off by default): NPC menus, trades and shop buys on one character are copied by the others
+  (`//vg mirror on`, or the app's Team tab for everyone).
+- Widescan: track a monster in widescan and every character knows where it is (`//vg scan`).
+- Geo bubble placement (off by default): party bubbles land a few yalms toward the mob or the leader
+  (`//vg set geo.shift 3`).
+- Vanguard Control: Simple view (the everyday tabs only) with a button for Full view.
+
 ## New in 1.4.0 (ideas from the Maru-gun audit)
 
 - Scholar: the spell a stratagem is for (Accession, Perpetuance...) always comes right after it.

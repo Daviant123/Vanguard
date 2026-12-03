@@ -47,9 +47,10 @@ local function cfg()
         aggro = f.aggro_first ~= false, party = f.f_party ~= false,     -- AggroFilter, PartyFilter
         unclaimed = f.f_unclaimed ~= false, claimed = f.f_claimed == true,
         trust_size = num(S.trusts and S.trusts.party_size, 5),         -- TrustPartySize 5
-        rest_hp = f.rest_hp == true, hp_low = num(f.rest_hp_low, 50), hp_high = num(f.rest_hp_high, 100),
-        rest_mp = f.rest_mp == true, mp_low = num(f.rest_mp_low, 50), mp_high = num(f.rest_mp_high, 100),
-        follow = tostring(f.follow or ''), follow_dist = num(f.follow_dist, 5),
+        -- (1.6.0: resting is the Recovery settings, following the Team tab's leader - one place each)
+        rest_hp = S.modules.rest == true, hp_low = num(S.rest.hp_low, 40), hp_high = num(S.rest.hp_high, 95),
+        rest_mp = S.modules.rest == true, mp_low = num(S.rest.mp_low, 25), mp_high = num(S.rest.mp_high, 95),
+        follow = (S.modules.follow and tostring(S.leader or '') or ''), follow_dist = math.max(2, num(S.follow and S.follow.distance, 3)),
         targets = util.split(f.targets or '', ','), ignored = util.split(f.ignore or '', ','),
     }
 end
@@ -372,7 +373,11 @@ local function hold_pull(player, ids)
     return why
 end
 ef.hold_pull = hold_pull
-local function list_of(name) return BL.get(name) end
+-- 1.6.0 (his choice 2026-12-02, "path A"): farming says where and what to fight, the Combat tab how. The fight rules
+-- (start / battle / finish / healing / ws) are the Combat tab's; while this engine farms it runs them at its own
+-- moments (start of a fight, after a kill...) and vg_blist runs the same rules everywhere else. Trusts are the Team
+-- tab's list now (do_trusts), not a farming list.
+local function list_of(name) if name == 'trusts' then return {} end return BL.get(name) end
 local function any_enabled(name)
     for _, a in ipairs(list_of(name)) do if tonumber(a.on) == 1 then return true end end
     return false
@@ -388,7 +393,7 @@ Rest = {
         local v = player.vitals
         local healing = player.status == 33
         if C.rest_hp and (v.hpp <= C.hp_low or (v.hpp < C.hp_high and healing)) then return true end
-        if C.rest_mp and (v.mpp <= C.mp_low or (v.mpp < C.mp_high and healing)) then return true end
+        if C.rest_mp and (v.max_mp or 0) > 0 and (v.mpp <= C.mp_low or (v.mpp < C.mp_high and healing)) then return true end
         return false
     end,
     run = function(player)

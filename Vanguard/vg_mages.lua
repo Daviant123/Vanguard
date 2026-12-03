@@ -771,6 +771,10 @@ end
 function mages.finisher(player)
     local at = tonumber(S.mages.finish_hp) or 0
     if at <= 0 or h.silenced(player) or state.imm then return false end
+    -- only in Sortie (1.5.2; his report 2026-11-29: "why is verin spam casting thunder and why cant i stop it"): the
+    -- Sortie setup left finish_hp at 15 from sector A, and outside Sortie every mob under 15 % got a Thunder every 4 s,
+    -- on any job - with no switch for it there. It is a Sortie objective (sector A), so it never acts elsewhere.
+    if not require('vg_sortie').active() then return false end
     local bt = h.battle_target()
     if not bt or (bt.hpp or 100) > at or (bt.hpp or 0) <= 0 or util.dist(bt) > 21 then return false end
     if h.recently('finish_nuke:' .. bt.id, 4) then return false end

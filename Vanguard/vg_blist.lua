@@ -200,24 +200,12 @@ local function once(list, player, mob, tag)
     return false
 end
 
--- trusts: call the list's trusts out of a fight until the party has trust_size members
-local function party_size()
-    local p = windower.ffxi.get_party() or {}
-    local n = 0
-    for _, k in ipairs({ 'p0', 'p1', 'p2', 'p3', 'p4', 'p5' }) do if p[k] and p[k].name then n = n + 1 end end
-    return n
-end
-local function in_party(name)
-    local p = windower.ffxi.get_party() or {}
-    for _, k in ipairs({ 'p1', 'p2', 'p3', 'p4', 'p5' }) do
-        if p[k] and p[k].name and name:lower():find(p[k].name:lower(), 1, true) then return true end
-    end
-    return false
-end
-
--- What the battle lists do this tick while farming. Returns true when it acted.
+-- What the fight rules do this tick. Returns true when it acted.
+-- 1.6.0 (his choice 2026-12-02, "path A": the Combat tab says how a character fights, Farming only where): the rules
+-- (start / battle / finish / healing / ws) run whenever Vanguard is on - farming, assisting, anywhere - not only while
+-- farming; trusts are the Team tab's list (vg_combat moved them there), pull stays a farming list
 function blist.tick(player)
-    if not S.modules.farm or not S.enabled then return false end
+    if not S.enabled then return false end
     local t = windower.ffxi.get_mob_by_target('t')
     local fighting = (player.status == 1 or state.farm_engageless) and t and (t.hpp or 0) > 0 and t.is_npc
     if fighting then
@@ -233,19 +221,14 @@ function blist.tick(player)
         if once('finish', player, nil, 'finish:' .. dead.id) then return true end
         state.blist_fight, state.blist_dead = nil, nil
     end
-    -- out of a fight: healing on me, then trusts
+    -- out of a fight: healing on me
     if player.status == 0 and blist.try('healing', player, nil) then return true end
-    if player.status == 0 and party_size() < (tonumber(S.trusts and S.trusts.party_size) or 6) then
-        for _, a in ipairs(blist.get('trusts')) do
-            if tonumber(a.on) == 1 and not in_party(a.n) and gcd_ok() and ok(a, player, nil) and fire(a, player, nil, 'trust') then return true end
-        end
-    end
     return false
 end
 
 -- the weapon skill list (do_ws asks): the weapon skill to use now, or nil
 function blist.ws(player, t)
-    if not S.modules.farm or not blist.any('ws') then return nil end
+    if not blist.any('ws') then return nil end                  -- (1.6.0: everywhere, not only farming)
     if require('vg_wschain').in_charge(t) then return nil end   -- (AutoSkillchain picked in Battles: its chain instead)
     for _, a in ipairs(blist.get('ws')) do
         local kind, r = blist.kind(a.n)

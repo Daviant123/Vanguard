@@ -292,6 +292,19 @@ function setupParty() {
   fetch("/api/setup?leader=" + encodeURIComponent(selected));
 }
 function selectChar(name) { selected = name; bodyKey = headKey = listKey = ""; render(); if (tab === "farm") radarPoll(); }
+// Simple / Full view (2.3.0, his request 2026-11-29: "the program has become a bit clunky and bloated ... easier to
+// navigate"). Simple (the default) shows only the everyday tabs for this character's job; Full shows everything.
+// Settings in the hidden tabs keep working - only the tabs are hidden. Remembered in this browser.
+let viewMode = "simple";
+try { viewMode = localStorage.getItem("vg.view") || "simple"; } catch (e) {}
+const SIMPLE_HIDE = { scf: true, debuffs: true, chat: true, adv: true, news: true, strat: false };
+function setView(v) { viewMode = v; try { localStorage.setItem("vg.view", v); } catch (e) {} headKey = bodyKey = ""; render(); }
+const ENFEEBLERS = { RDM: true, BLM: true, SCH: true, BRD: true, GEO: true };     // (their Enfeebles tab stays in Simple view)
+function viewTabs(all, p) {
+  if (viewMode !== "simple") return all;
+  return all.filter(t => !(SIMPLE_HIDE[t.id] && !(t.id === "debuffs" && ENFEEBLERS[(p || {}).job]))
+    && !(t.id === "heal" && t.label === "Recovery"));
+}
 function setTab(t) { tab = t; try { localStorage.setItem("vg.tab", t); } catch (e) {} bodyKey = headKey = ""; render(); if (t === "farm") radarPoll(); if (t === "chat") chatPoll(); }
 async function quitApp() { await fetch("/api/quit"); window.close(); }
 
@@ -311,7 +324,8 @@ const slider = (label, setting, val, min, max, step = 1, unit = "%") =>
 // ---------- tabs ----------
 function tabsFor(p) {
   const m = p.menu || {}, cfg = p.config || {};
-  const t = [{id: "team", label: "Team"}, {id: "job", label: "Job & abilities"}];
+  // (1.6.0: "Combat" - how this character fights, everywhere; Farming is where and what)
+  const t = [{id: "team", label: "Team"}, {id: "job", label: "Combat"}];
   // reactive skillchains (app 2.0.0 / addon 1.2.0): only a character with weapon skills, and an addon that reports them
   const scfx = (cfg.extra || {}).scf;
   if (scfx && arr(p.ws_list).length) t.push({id: "scf", label: "Skillchains", n: scfx.on ? "on" : 0});
@@ -460,7 +474,19 @@ function hateFields(p, a, spl) {
     </div>`;
 }
 
+// 1.6.0 (his choice 2026-12-02, "path A"): the Combat tab = how this character fights, everywhere (assisting, farming,
+// Sortie). Its fight rules (EasyFarm-style lists, moved here from Farming > Battles) sit under the job's own settings.
 function jobTab(c, p) {
+  const base = jobTabBase(c, p), x = (p.config || {}).extra || {}, known = (p.config || {}).known || {};
+  const tgtNames = Array.from(new Set(String(x.farm_targets || "").split(",").map(t => t.trim())
+    .concat(arr(c.nearby && c.nearby.mobs).map(m => m.n)))).filter(Boolean).sort();
+  const box = `<div class="box"><h3>Fight rules: your own actions with conditions (farming or not)</h3>
+    <div class="hint" style="margin-bottom:6px">Start when a fight begins, Battle during it, End after the kill, Healing out of a fight, Weaponskill instead of the weapon skill above.
+      They work everywhere Vanguard fights - assisting, farming, Sortie. Pulling is set on the Farming tab.</div>
+    <div class="ef" style="min-height:0"><div class="ef-body">${efBattles(p, x, known, tgtNames, FIGHT_LISTS, true)}</div></div></div>`;
+  return base.replace(/<\/div>\s*$/, box + "</div>");
+}
+function jobTabBase(c, p) {
   const s = c.snapshot || {};
   const others = Object.keys(chars).filter(n => n !== selected).sort();
   const acts = arr(p.actions), by = {};
@@ -469,7 +495,7 @@ function jobTab(c, p) {
     <div class="row" style="align-items:flex-end">
       <label class="field">Role ${sel("role ", arr(p.roles).map(r => ({v: r.id, l: r.label})), p.role)}</label>
       <label class="field">Weapon skill ${sel("ws ", [{v: "", l: "None"}].concat(arr(p.ws_list).map(w => ({v: w, l: w}))), p.ws)}
-        ${efInCharge(p).asc ? `<span class="hint" style="color:var(--tp)" title="Farming > Battles > AutoSkillchain is picked: its chain is used while it farms">⚑ while farming: AutoSkillchain</span>` : efInCharge(p).ws ? `<span class="hint" style="color:var(--tp)" title="Farming > Battles > Weaponskill has weapon skills: those are used while it farms">⚑ while farming: the Weaponskill list</span>` : ""}</label>
+        ${efInCharge(p).asc ? `<span class="hint" style="color:var(--tp)" title="Fight rules (below) > AutoSkillchain is picked: its chain goes first">⚑ the AutoSkillchain rule goes first</span>` : efInCharge(p).ws ? `<span class="hint" style="color:var(--tp)" title="Fight rules (below) > Weaponskill has weapon skills: those are used instead of this one">⚑ the Weaponskill rules (below) go first</span>` : ""}</label>
       ${wsMpFields(((p.config || {}).extra) || {})}
       <label class="field" title="Mythic / Empyrean / Relic weapons: without the Aftermath picked here (or with under 8 s left), TP is saved to 1000 / 2000 / 3000 and the Aftermath weapon skill used; with it up, the weapon skill above">Keep Aftermath ${sel("set ws.am ", [{v: "0", l: "Off"}, {v: "1", l: "Lv.1 (1000 TP)"}, {v: "2", l: "Lv.2 (2000 TP)"}, {v: "3", l: "Lv.3 (3000 TP)"}], String((p.config || {}).extra ? ((p.config.extra.ws_am) || 0) : 0))}</label>
       ${((p.config || {}).extra || {}).ws_am > 0 ? `<label class="field">Aftermath weapon skill ${sel("set ws.am_ws ", [{v: "", l: "the one above"}].concat(arr(p.ws_list).map(w => ({v: w, l: w}))), ((p.config || {}).extra || {}).ws_am_ws || "")}</label>` : ""}
@@ -851,7 +877,8 @@ function sortieBox() {
       <span>Gallimaufry this run: <b>${fmtN(gal)}</b></span></div>
     ${obj.length ? `<div class="hint" style="margin-top:6px">${obj.map(o => o.startsWith("*") ? `<b style="color:var(--text)">${esc(o.slice(2))}</b>` : esc(o)).join(" · ")}</div>
       <div class="hint">Bold: needs magic, bursts, skillchains or weapon skills. The sector comes from the mob being fought or the last warp.</div>` : `<div class="hint">The sector shows once someone fights or warps.</div>`}
-  </div>`;
+  ${(() => { const r = ((chars[selected] || {}).profile || {}).config?.react; return r && r.sortie_map != null
+      ? `<div class="checks" style="margin-top:6px">${chk("In-game overlay: the 8 roaming NMs (where, defeated)", !!r.sortie_map, "__all sortiemap on", "__all sortiemap off", "A small box in the game, only in Sortie: each sector's roaming NM - distance, direction and HP when in view or tracked in widescan, 'in widescan' when listed, grey when defeated. Drag it where you like. //vg sortiemap on|off. Default: on.")}</div>` : ""; })()}</div>`;
 }
 
 function teamTab(c, p) {
@@ -867,6 +894,8 @@ function teamTab(c, p) {
     ${sortieBox()}
     ${foeBox()}
     ${boardBox()}
+    ${scanBox()}
+    ${mirrorBox(p)}
     ${macroBox(p)}
     <div class="box" id="planbox"></div>
     <div class="box" id="cdbox" style="display:none"></div>
@@ -943,7 +972,7 @@ const STRATS = [
   {n: "Ebullience", w: 0, need: "Scholar level 55 (main, or /SCH with master levels)", d: "Next black spell is stronger (nukes, helixes). Main SCH 55.", list: "ebullience"},
   {n: "Focalization", w: 0, need: "Scholar main job merit", d: "Next black spell is more accurate (merit).", list: "focalization"},
   {n: "Equanimity", w: 0, need: "Scholar main job merit", d: "Next black spell draws less hate (merit).", list: "equanimity"},
-  {n: "Immanence", w: 0, need: "Scholar main job only (level 87)", d: "Lets the next elemental spell skillchain: set the self-skillchain on the Job tab (Scholar box)."},
+  {n: "Immanence", w: 0, need: "Scholar main job only (level 87)", d: "Lets the next elemental spell skillchain: set the self-skillchain on the Combat tab (Scholar box)."},
 ];
 const STRAT_POOL = {perpetuance: "enhancing", accession: "accession", manifestation: "enfeebling",
   celerity: "white", penury: "white", rapture: "white", altruism: "white", tranquility: "white",
@@ -1120,6 +1149,23 @@ function macroBox(p) {
     <div class="hint">These lines set ${esc(selected)} up as now. A Windower script or macro lines (one per line, up to 6 per in-game macro).</div>
     <pre id="macrotext" style="white-space:pre-wrap;user-select:all">${esc(text)}</pre>
     <button onclick="navigator.clipboard && navigator.clipboard.writeText(document.getElementById('macrotext').textContent)">Copy</button></div>`;
+}
+// The NM tracked in widescan (2.3.0, addon 1.5.0): any character's snapshot "scan"; distance / direction as seen from
+// each character that knows it
+function scanBox() {
+  const rows = Object.keys(chars).sort().filter(n => chars[n].online && (chars[n].snapshot || {}).scan)
+    .map(n => { const t = chars[n].snapshot.scan; return `<div><b>${esc(t.name)}</b>${t.level ? ` (lv ${t.level})` : ""}: ${t.dist}' ${esc(t.dir || "")} of ${esc(n)} <span class="hint">(${t.age} s ago, tracked by ${esc(t.from === "me" ? n : t.from)})</span></div>`; });
+  if (!rows.length) return "";
+  return `<div class="box"><h3>Widescan</h3>${rows.join("")}<div class="hint">Track a monster in widescan on any character and everyone knows where it is. In game: //vg scan.</div></div>`;
+}
+// Menu mirroring (2.3.0, addon 1.5.0): one switch for everyone (config.react.mirror_on per character)
+function mirrorBox(p) {
+  const r = (p.config || {}).react;
+  if (!r || r.mirror_on == null) return "";
+  return `<div class="box"><h3>Menu mirror</h3><div class="checks">
+    ${chk("Copy NPC menus, trades and shop buys to the other characters (everyone)", !!r.mirror_on, "__all mirror on", "__all mirror off",
+      "Talk to an NPC, pick menu options, trade or buy on one character and every character with this on does the same with the same NPC, if they stand within 6' of it and are idle. A different menu on one of them stops it there. Uses packets for this only (you allowed it). Default: off.")}
+  </div></div>`;
 }
 function boardBox() {
   const names = Object.keys(chars).sort().filter(n => chars[n].online);
@@ -1699,7 +1745,7 @@ function recoveryBox(p) {
   const cfg = p.config || {}, rest = cfg.rest || {}, mana = cfg.mana || {}, mods = cfg.modules || {};
   const ef = efInCharge(p);
   return `<div class="box"><h3>Recovery</h3>
-    ${ef.on ? efNote("Farming with EasyFarm's engine: resting is set on Farming > Resting while it farms (these rest settings wait until it stops).") : ""}
+    ${ef.on ? efNote("These rest settings are used while farming too.") : ""}
     <div class="master" style="margin-bottom:8px">${modChk("Rest (/heal) when idle and low", mods, "rest")}${modChk("Convert / Sublimation", mods, "mana")}
       ${chk("Keep Sublimation going (SCH)", mana.sublimation, "set mana.sublimation true", "set mana.sublimation false")}
       ${mana.sub_skip_refresh !== undefined ? chk("...but don't charge it while Refresh is on me", !!mana.sub_skip_refresh, "set mana.sub_skip_refresh true", "set mana.sub_skip_refresh false",
@@ -1730,7 +1776,8 @@ function recoveryBox(p) {
 function efInCharge(p) {
   const cfg = p.config || {}, x = cfg.extra || {}, mods = cfg.modules || {}, bl = cfg.blists || {};
   const on = !!mods.farm && x.farm_engine !== "vanguard";
-  return {on, asc: on && x.farm_ws_use === "chain" && arr((cfg.wschain || {}).list).length > 0, ws: on && arr(bl.ws).length > 0, trusts: on && arr(bl.trusts).length > 0, pull: on && arr(bl.pull).length > 0};
+  // (1.6.0: the fight rules - AutoSkillchain, Weaponskill - count everywhere, not only while farming; trusts are the Team tab's)
+  return {on, asc: x.farm_ws_use === "chain" && arr((cfg.wschain || {}).list).length > 0, ws: arr(bl.ws).some(a => a.on == 1), trusts: false, pull: on && arr(bl.pull).length > 0};
 }
 const efNote = text => `<div class="hint" style="margin-top:4px;color:var(--tp)">⚑ ${text}</div>`;
 
@@ -1771,7 +1818,7 @@ function buffsTab(p) {
       </tbody></table></div>` : ""}
     <div class="hint">Recast: "when it wears off" waits until it's gone; "30 s before" casts it again while 30 seconds are left, so it never drops.
       On yourself the game's own timers are used; on others the time since it landed and how long it lasted last time (learned, shown as "lasts").
-      Only the highest tier known is shown (Red Mage enspells: every tier). Job abilities like Composure or Light Arts are on the Job tab.</div>
+      Only the highest tier known is shown (Red Mage enspells: every tier). Job abilities like Composure or Light Arts are on the Combat tab.</div>
   </div>`;
 }
 
@@ -1875,7 +1922,7 @@ function songsTab(p) {
   const pian = bi.pianissimo || {};
   const pianOf = n => { const k = Object.keys(pian).find(k => lc(k) === lc(n)); return k ? arr(pian[k]) : []; };
   const slotSel = [{v: "0", l: `Automatic (${bi.instrument && bi.instrument !== "none" ? bi.instrument + ": " : ""}${bi.auto ? base : "?"} songs)`},
-                   {v: "2", l: "2 songs"}, {v: "3", l: "3 songs"}, {v: "4", l: "4 songs"}];   // the 5th: Clarion Call (Job & abilities)
+                   {v: "2", l: "2 songs"}, {v: "3", l: "3 songs"}, {v: "4", l: "4 songs"}];   // the 5th: Clarion Call (Combat)
   return `<div class="stack">
     <div class="master">${modChk("Sing these songs", mods, "songs")}
       ${chk("NiTro (Nightingale + Troubadour)", x.nitro, "set songs.nitro true", "set songs.nitro false")}
@@ -1886,7 +1933,7 @@ function songsTab(p) {
     <div class="cols">
       <div class="box"><h3>Song slots: ${slots}${slots > base ? " (Clarion Call +1)" : ""}</h3>
         <label class="field">How many songs ${sel("set songs.slots ", slotSel, String(x.song_slots || 0))}</label>
-        <div class="hint" style="margin-top:4px">Found from the instrument in your inventory / wardrobes: Daurdabla 4, Terpander or Blurred Harp 3, otherwise 2. A 5th song needs Clarion Call: tick it under Job &amp; abilities and it goes up right before the songs.</div>
+        <div class="hint" style="margin-top:4px">Found from the instrument in your inventory / wardrobes: Daurdabla 4, Terpander or Blurred Harp 3, otherwise 2. A 5th song needs Clarion Call: tick it under Combat and it goes up right before the songs.</div>
       </div>
       <div class="box"><h3>On now</h3>${(() => {
         const mmss = n => `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
@@ -1952,6 +1999,19 @@ function pianBox(party, pian, pianOf, none, bi) {
 }
 function pianRemove(n) { pianAdded.delete(n); send(`pianissimo set ${n} 2 none`); send(`pianissimo set ${n} 1 none`); bodyKey = ""; render(); }
 
+// Where a party bubble lands (2.3.0, addon 1.5.0, geo.shift): a few yalms from its target toward the mob or the
+// leader, so it covers the fighters while the Geomancer stays back (config.react.geo_shift / geo_shift_to)
+function geoShiftBox(p) {
+  const r = (p.config || {}).react;
+  if (!r || r.geo_shift == null) return "";                 // (an addon before 1.5.0)
+  const sh = String(r.geo_shift), to = r.geo_shift_to || "mob";
+  const opts = [{v: "0", l: "on its target (default)"}].concat([2, 3, 4, 5, 6, 8].map(n => ({v: String(n), l: n + " yalms"})));
+  return `<div class="box"><h3>Where party bubbles land</h3>
+    <div class="row" style="flex-wrap:wrap;gap:6px 14px;align-items:flex-end">
+      <label class="field" title="A party Geo bubble (Geo-Fury, Geo-Haste...) lands this far from its target, toward the mob or the leader - so the melee stand in it while you stay back. Enemy bubbles always sit on the mob. Uses the game's own bubble placement (a packet change you allowed). Default: on its target.">Move it ${sel("set geo.shift ", withCur(opts, sh, v => v + " yalms"), sh)}</label>
+      <label class="field" title="Which way the bubble moves.">toward ${sel("set geo.shift_to ", [{v: "mob", l: "the mob"}, {v: "leader", l: "the leader"}], to)}</label>
+    </div></div>`;
+}
 function geoTab(p) {
   const m = p.menu || {}, cfg = p.config || {}, mods = cfg.modules || {};
   const party = arr(p.party);
@@ -1971,6 +2031,7 @@ function geoTab(p) {
       if (gi.entrust) rows.push(`<div>Entrusted: <b>${esc(gi.entrust.name)}</b> on ${esc(gi.entrust.who)}</div>`);
       return rows.join("") + `<div class="hint" style="margin-top:6px">As of the character's last report (about every 15 s). A bubble reaches about 6' around the luopan.</div>`;
     })()}</div>
+    ${geoShiftBox(p)}
     <div class="slots">
       <label class="field">Indi (on me) ${sel("menu indi ", indi, cfg.indi || "", "none")}</label>
       <label class="field">Geo (luopan) ${sel("menu geo ", geo, cfg.geo || "", "none")}</label>
@@ -2388,7 +2449,11 @@ function efMoveAbove(list, i, j) {
   efSelect(list, j);
 }
 
-function efBattles(p, x, known, tgtNames) {
+// 1.6.0 (his choice 2026-12-02, "path A"): the same editor in two places - the Combat tab shows the fight rules
+// (Start, Battle, End, Healing, Weaponskill, AutoSkillchain), Farming only Pull
+const FIGHT_LISTS = BL_LISTS.filter(([k]) => k !== "pull" && k !== "trusts"), FARM_LISTS = BL_LISTS.filter(([k]) => k === "pull");
+function efBattles(p, x, known, tgtNames, lists = FIGHT_LISTS, withAsc = true) {
+  if (!lists.some(([k]) => k === efSel.list) && !(withAsc && efSel.list === "asc")) efSel = {list: lists[0][0], i: -1};
   const all = (p.config || {}).blists || {};
   if (efSel.i === -3) { efSel.i = arr(all[efSel.list]).length - 1; }
   const list = arr(all[efSel.list]);
@@ -2396,12 +2461,12 @@ function efBattles(p, x, known, tgtNames) {
   const a = efSel.i >= 0 ? list[efSel.i] : null;
   const set = f => `blist set ${efSel.list} ${efSel.i + 1} ${f} `;
   // the tree: lists with their actions underneath (checkbox + name)
-  const tree = BL_LISTS.map(([k, l]) => {
+  const tree = lists.map(([k, l]) => {
     const acts = arr(all[k]);
     return `<div class="ef-node ${efSel.list === k && efSel.i < 0 ? "sel" : ""}" onclick="efSelect('${k}', -1)">${acts.length ? "▾" : "▸"} ${l}</div>
       ${acts.map((b, i) => `<div class="ef-leaf ${efSel.list === k && efSel.i === i ? "sel" : ""}" onclick="if(event.target.tagName!=='INPUT')efSelect('${k}', ${i})">
         <input type="checkbox" ${b.on == 1 ? "checked" : ""} data-on="blist set ${k} ${i + 1} on 1" data-off="blist set ${k} ${i + 1} on 0"> ${esc(b.n)}${efBlockedBy(acts, i, known) >= 0 ? ` <span style="color:#c60" title="Never used: the weapon skill above it always goes first">⚠</span>` : ""}</div>`).join("")}`;
-  }).join("") + `<div class="ef-node ${efSel.list === "asc" ? "sel" : ""}" onclick="efSelect('asc', -1)">⛓ AutoSkillchain${x.farm_ws_use === "chain" ? " (on)" : ""}</div>`;
+  }).join("") + (withAsc ? `<div class="ef-node ${efSel.list === "asc" ? "sel" : ""}" onclick="efSelect('asc', -1)">⛓ AutoSkillchain${x.farm_ws_use === "chain" ? " (on)" : ""}</div>` : "");
   // the details: EasyFarm's inner tabs
   const tabs = ["Command", "Action", "MP", "TP", "Status", "Player", "Target", "Misc"];
   let det = "";
@@ -2440,8 +2505,8 @@ function efBattles(p, x, known, tgtNames) {
       <div class="ef-ipane">${pane[efDet] || ""}</div>`;
   } else {
     det = `<div class="ef-hint" style="padding:10px">${{start: "Start: used once when a fight with a new mob begins.", trusts: "Trusts: called while not fighting, until the party has the Trust Party Size (Settings).",
-      pull: "Pull: how to pull - the first one that's ready. Empty: walk up and attack (or the Pull with choice in Vanguard extras).", battle: "Battle: during the fight, the first action whose conditions are all met.",
-      finish: "End: used once after the mob dies.", healing: "Healing: out of a fight, on yourself.", ws: "Weaponskill: when it has any, they replace the normal weapon skill while farming."}[efSel.list] || ""}
+      pull: "Pull: how to pull - the first one that's ready. Empty: walk up and attack (or the Pull with choice in Vanguard extras). How it fights after the pull is the Combat tab.", battle: "Battle: during the fight, the first action whose conditions are all met. Farming or not.",
+      finish: "End: used once after the mob dies.", healing: "Healing: out of a fight, on yourself.", ws: "Weaponskill: when it has any, they replace the weapon skill picked above - farming or not."}[efSel.list] || ""}
       <br><br>Click <b>Add</b> to add an action, or click an action on the left to change it.</div>`;
   }
   if (efSel.list === "asc") return `<div class="ef-battles"><div class="ef-tree">${tree}</div><div class="ef-det">${efChain(p, x)}</div></div>`;
@@ -2539,6 +2604,20 @@ function efLog() {
   return `<div class="ef-list ef-log" id="eflog">${rows.length ? rows.map(l => `<div>${esc(l.time)} ${esc(l.text)}</div>`).join("") : `<div class="ef-hint">Nothing yet.</div>`}</div>`;
 }
 
+// 1.6.0: one line saying where everything comes from while farming (his choice 2026-12-02, "path A"): fighting is the
+// Combat tab, resting the Recovery settings, following the Team tab - each with a button that opens it
+function farmPlan(p, s, mods) {
+  const cfg = p.config || {}, x = cfg.extra || {}, rest = cfg.rest || x.rest || {}, ws = p.ws || "", bl = cfg.blists || {};
+  const rules = FIGHT_LISTS.reduce((n, [k]) => n + arr(bl[k]).filter(a => a.on == 1).length, 0);
+  const fight = [ws ? "WS " + ws : "", rules ? rules + " fight rule" + (rules > 1 ? "s" : "") : "", p.role ? "role " + ((arr(p.roles).find(r => r.id === p.role) || {}).label || p.role) : ""].filter(Boolean).join(", ") || "its job's abilities";
+  const restTxt = mods.rest ? `rests under ${rest.hp_low ?? 40}% HP / ${rest.mp_low ?? 25}% MP` : "doesn't rest";
+  const who = s.leader || "", fol = mods.follow && who ? "follows " + who : "follows no one";
+  const btn = (t, l) => `<button class="ef-small" style="margin-left:4px" onclick="setTab('${t}')">${l}</button>`;
+  return `<div style="background:#eef5ff;color:#223;border-bottom:1px solid #b9cde8;padding:6px 10px;font-size:13px">
+    <b>Fights with</b> ${esc(fight)} ${btn("job", "Combat")} · <b>${esc(restTxt)}</b> ${btn("heal", "Recovery")} · <b>${esc(fol)}</b> ${btn("team", "Team")}
+    <div class="hint" style="color:#556">Farming picks where and what to fight; how it fights, rests and follows is set on those tabs - the same as when it isn't farming.</div></div>`;
+}
+
 function farmTab(c, p) {
   const s = c.snapshot || {}, x = (p.config || {}).extra || {}, mods = (p.config || {}).modules || s.modules || {};
   const known = (p.config || {}).known || {};
@@ -2601,13 +2680,14 @@ function farmTab(c, p) {
       : `<div class="hint">Each farming run is kept here when it ends: how long, kills, XP / CP, loot and why it stopped.</div>`}
     </div>
 `;
-  const EF_TABS = [["battles", "Battles"], ["targeting", "Targeting"], ["resting", "Resting"], ["routes", "Routes"], ["follow", "Follow"], ["log", "Log"], ["settings", "Settings"], ["extras", "Vanguard extras"]];
+  // (1.6.0: Battles is only Pulling now - fighting is the Combat tab; Resting and Follow are the Recovery and Team tabs')
+  const EF_TABS = [["battles", "Pulling"], ["targeting", "Targeting"], ["routes", "Routes"], ["log", "Log"], ["settings", "Settings"], ["extras", "Vanguard extras"]];
   const efStart = paused ? `<button class="ef-go" onclick="send('farming resume')">Resume</button>`
     : farming ? `<button class="ef-go" onclick="send('farming pause')">Pause</button><button onclick="send('farming stop')">Stop</button>`
     : `<button class="ef-go" ${ready ? "" : "disabled title='Add Mobs to Kill first (Targeting)'"} onclick="send('farming start')">Start</button>`;
   const chooser = `<select title="Select Character" onchange="selectChar(this.value)">${Object.keys(chars).sort().map(n => `<option value="${esc(n)}" ${n === selected ? "selected" : ""}>${esc(n)}${chars[n].online ? "" : " (offline)"}</option>`).join("")}</select>`;
   const efBody = {
-    battles: () => efBattles(p, x, known, tgtNames),
+    battles: () => efBattles(p, x, known, tgtNames, FARM_LISTS, false),
     targeting: () => efTargeting(x, tgt, ign, tgtNames),
     resting: () => efResting(x, mods),
     routes: () => efRoutes(x, f, spots),
@@ -2625,15 +2705,16 @@ function farmTab(c, p) {
       const ldr = s.leader || "";
       if (!ldr || !mods.assist) return "";
       const msg = farming || paused
-        ? `<b>Farming is in charge</b>: ${esc(selected)} picks its own mobs from these lists and doesn't follow ${esc(ldr)}. "Attack whatever ${esc(ldr)} attacks" (Job &amp; abilities) waits until you press Stop.`
-        : `<b>${esc(selected)} assists ${esc(ldr)} now</b> (Job &amp; abilities). Press Start and farming takes over: it picks its own mobs from these lists until you press Stop.`;
+        ? `<b>Farming is in charge</b>: ${esc(selected)} picks its own mobs from these lists and doesn't follow ${esc(ldr)}. "Attack whatever ${esc(ldr)} attacks" (Combat) waits until you press Stop.`
+        : `<b>${esc(selected)} assists ${esc(ldr)} now</b> (Combat). Press Start and farming takes over: it picks its own mobs from these lists until you press Stop.`;
       return `<div style="background:#fff8e6;color:#333;border-bottom:1px solid #e3c77a;padding:6px 10px;font-size:13px">${msg}
         ${farming || paused ? `<button class="ef-small" style="margin-left:8px" onclick="send('farming stop')">Stop - assist ${esc(ldr)} instead</button>` : ""}</div>`;
     })()}
+    ${farmPlan(p, s, mods)}
     <div class="ef-tabs">${EF_TABS.map(([k, l]) => `<span class="${sub === k ? "on" : ""} ${k === "extras" ? "ef-x" : ""}" onclick="setFarmSub('${k}')">${l}</span>`).join("")}</div>
     ${sub === "extras" ? `<div class="stack ef-extras">
     <div class="box"><h3>Farming engine</h3>
-      ${chk("Farm with Vanguard's own engine instead of EasyFarm's", x.farm_engine === "vanguard", "set farm.engine vanguard", "set farm.engine easyfarm")}
+      ${chk("Use the older engine (Vanguard's own; not recommended)", x.farm_engine === "vanguard", "set farm.engine vanguard", "set farm.engine easyfarm")}
       <div class="hint" style="margin-top:4px">${x.farm_engine === "vanguard" ? "Vanguard's engine: camp, pulling back to camp, waiting for the party, the settings below." : "EasyFarm's engine (the tabs above) is running the farming; most settings below are for Vanguard's own engine."}</div></div>
     <div class="box" style="border-color:${farming ? "var(--good)" : "var(--line)"}">
       <div class="fdash">
@@ -2835,7 +2916,7 @@ function farmTab(c, p) {
     ${!all ? "" : card(3, "How to fight", `
       <div class="row">
         <label class="field">Pull with ${sel("", pullKinds, kindCur ? kindCur.v : "")}
-          ${efInCharge(p).on ? `<span class="hint" style="color:var(--tp)">⚑ EasyFarm's engine pulls with Battles > Pull</span>` : ""}</label>
+          ${efInCharge(p).on ? `<span class="hint" style="color:var(--tp)">⚑ farming pulls with the Pulling tab's list</span>` : ""}</label>
         ${pullWhich ? `<label class="field">${pullKind === "ja" ? "Ability" : "Spell"} ${pullWhich}</label>` : ""}
         <label class="field">Then ${sel("set farm.approach ", [{v: "true", l: "walk up to it"}, {v: "false", l: "let it come to me"}], x.farm_approach === false ? "false" : "true")}</label>
       </div>
@@ -2866,7 +2947,7 @@ function farmTab(c, p) {
       <div class="row" style="margin-top:8px">
         <label class="field">Save TP: no weapon skill on a mob under ${sel("set ws.min_mob_hpp ", [{v: 1, l: "(always use it)"}].concat([10, 15, 20, 25].map(v => ({v, l: v + "% HP"}))), x.ws_min_hpp ?? 1)}</label>
       </div>
-      <div class="hint" style="margin-top:6px">Weapon skill and abilities: Job &amp; abilities tab. Food and Reraise: Upkeep on the Team tab. Mobs it can't reach
+      <div class="hint" style="margin-top:6px">Weapon skill and abilities: Combat tab. Food and Reraise: Upkeep on the Team tab. Mobs it can't reach
         (can't see them, can't get closer) are skipped for a couple of minutes instead of being chased forever. A mob with others standing
         next to it can bring them along: mobs on their own are picked first (purple on the radar = left because it has company).</div>`)}
 
@@ -2905,7 +2986,6 @@ function farmTab(c, p) {
 
     ${!all ? "" : card(6, "Trusts (optional)", (() => {
       const picked = String(x.trusts_list || "").split(",").map(t => t.trim()).filter(Boolean);
-      if (efInCharge(p).trusts) return efNote("Farming > Battles > Trusts has trusts: those are called while it farms, not these.");
       const avail = arr(known.trusts).filter(t => !picked.some(q => lc(q) === lc(t))).sort();
       return `<div class="row" style="align-items:flex-start;gap:18px">
           <div><b style="font-size:12px;color:var(--accent)">Call these</b><div>${picked.length ? picked.map(n => `<span class="btag" style="font-size:12px"><span class="hint">${trustRole(n)}:</span> ${esc(n)}
@@ -3193,10 +3273,10 @@ function renderPanel() {
   const c = chars[selected];
   if (!c) { $("panel").innerHTML = ""; return; }
   const s = c.snapshot || {}, p = c.profile || {};
-  const tabs = tabsFor(p);
+  const allTabs = tabsFor(p), tabs = viewTabs(allTabs, p);
   if (!tabs.find(t => t.id === tab)) tab = "team";
 
-  const hk = JSON.stringify([selected, s.enabled, p.job, p.sub, tab, tabs]);
+  const hk = JSON.stringify([selected, s.enabled, p.job, p.sub, tab, tabs, viewMode]);
   if (hk !== headKey || !$("tabbody")) {
     headKey = hk; bodyKey = ""; profKey = "";
     $("panel").innerHTML = `
@@ -3205,7 +3285,11 @@ function renderPanel() {
         <button class="${s.enabled ? "stop" : "go"}" onclick="send('${s.enabled ? "off" : "on"}')">${s.enabled ? "Stop" : "Start"}</button>
         <button onclick="send('reset')" title="Back to the recommended setup for this job; clears your ticks for this job">Reset to recommended</button></div>
       <div class="profbar" id="profbar"></div>
-      <div class="tabs">${tabs.map(t => `<div class="tab ${t.id === tab ? "on" : ""}" onclick="setTab('${t.id}')">${t.label}${t.n ? `<span class="n">${t.n}</span>` : ""}</div>`).join("")}</div>
+      <div class="tabs">${tabs.map(t => `<div class="tab ${t.id === tab ? "on" : ""}" onclick="setTab('${t.id}')">${t.label}${t.n ? `<span class="n">${t.n}</span>` : ""}</div>`).join("")}
+        <span style="flex:1"></span>
+        <div class="tab" onclick="setView('${viewMode === "simple" ? "full" : "simple"}')" title="${viewMode === "simple"
+          ? `Simple view: the everyday tabs only (${allTabs.length - tabs.length} more in Full view: ${esc(allTabs.filter(t => !tabs.includes(t)).map(t => t.label).join(", "))}). Their settings keep working.`
+          : "Full view: every tab. Simple view shows only the everyday ones."}">${viewMode === "simple" ? "Simple view · show all" : "Full view · simpler"}</div></div>
       <div class="body" id="tabbody"></div>`;
   }
   renderProfBar(p);
@@ -3220,7 +3304,7 @@ function renderPanel() {
     (chars[n].snapshot || {}).retreat, (chars[n].snapshot || {}).defense, (chars[n].snapshot || {}).leader,
     (chars[n].snapshot || {}).stats, chars[n].online, (chars[n].snapshot || {}).buffs, (chars[n].snapshot || {}).hpp,
     (chars[n].snapshot || {}).mpp, (chars[n].snapshot || {}).tp, (chars[n].snapshot || {}).status, (chars[n].snapshot || {}).target,
-    (chars[n].snapshot || {}).foe, chars[n].mp_mins, (chars[n].snapshot || {}).unseen, (chars[n].snapshot || {}).why]) : 0;
+    (chars[n].snapshot || {}).foe, chars[n].mp_mins, (chars[n].snapshot || {}).unseen, (chars[n].snapshot || {}).why, (chars[n].snapshot || {}).scan]) : 0;
   const bk = JSON.stringify([tab, p, s.leader, Object.keys(chars), team, tab === "app" ? [addon, crashes] : 0, tab === "strat" ? s.strat : 0, tab === "adv" || tab === "farm" ? c.nearby : 0,
     tab === "farm" ? [farmRuns.length, farmSub === "log" ? farmLogLines.length : 0, s.farm, s.enabled, s.stats, s.modules, s.status, Object.keys(chars).map(n => { const q = chars[n].snapshot || {}; return [q.leader, chars[n].online, q.hpp, q.mpp, q.status, q.target, q.target_hpp]; })] : 0,
     tab === "team" ? [warpArm, Object.keys(chars).map(n => ((((chars[n].profile || {}).config || {}).known) || {}).warp), stopTimer.until, Math.floor((stopTimer.left || 0) / 60)] : 0]);

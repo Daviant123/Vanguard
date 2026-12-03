@@ -220,6 +220,7 @@ local function snapshot(settings, state)
         plan = require('vg_plan').snap(p),
         unseen = bridge.unseen(state),
         why = state and state.why or nil,          -- why it isn't acting right now (1.4.0, waiting())
+        scan = require('vg_scan').snap(),          -- the NM tracked in widescan, from any character (1.5.0)
     }
 end
 

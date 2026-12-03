@@ -14,7 +14,7 @@ func TestPageShowsWhyAndMacros(t *testing.T) {
 	}
 	page := string(b)
 	for _, want := range []string{
-		"function whyHint(s)", "waiting: ${esc(s.why)}", "${whyHint(s)}", "(chars[n].snapshot || {}).why]",
+		"function whyHint(s)", "waiting: ${esc(s.why)}", "${whyHint(s)}", "(chars[n].snapshot || {}).why",
 		"function macroLines(p, name)", "function macroBox(p)", "${macroBox(p)}", "//vg on",
 	} {
 		if !strings.Contains(page, want) {
