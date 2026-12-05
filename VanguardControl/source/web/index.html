@@ -376,6 +376,8 @@ function assistBox(s, p) {
       ${chk(`Attack whatever ${who} attacks`, on, "assist on", "assist off", "Targets the same monster with /assist and attacks it. Off: this character never starts a fight by itself.")}
       ${chk(`Follow ${who}`, !!mods.follow, "follow on", "follow off", "Stay close to that character between fights.")}
     </div>
+    ${mods.follow ? `<div style="max-width:340px;margin-top:4px" title="How far ${esc(who)} can get away before this character starts to follow (follow.distance). Small: sticks close. Big: stays put until ${esc(who)} is that far off.">
+      ${slider(`Start following when ${who} is this far away`, "follow.distance", Number(x.follow_distance ?? 2.5), 1, 20, 0.5, " yalms")}</div>` : ""}
     ${on ? `<div class="row" style="flex-wrap:wrap;gap:6px 14px;align-items:flex-end;margin-top:6px">
       <label class="field" title="Melee jobs walk into reach of the monster; casters and ranged jobs engage from where they stand. By role follows the Role picked above.">Walk up to the mob ${sel("set assist.approach_mode ", [{v: "role", l: "By role (" + (a.approach ? "yes" : "no") + ")"}, {v: "on", l: "Always"}, {v: "off", l: "Never (stay where I am)"}], a.approach_mode || "role")}</label>
       <label class="field" title="How close to the monster this character stops.">Stop at ${sel("set assist.melee_range ", [2, 2.5, 3, 3.5, 4, 5, 6, 8].map(v => num(v, v + " yalms")), String(x.melee_range ?? 3))}</label>

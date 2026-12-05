@@ -187,6 +187,26 @@ local function trail_target(me, zone)
     return c[nxt - 1], true                                  -- end of the trail in my zone
 end
 
+-- 1.6.2 (his report 2026-12-05, "the follow on verin keeps stopping and she gets lost"): a healer stands still to cast,
+-- the leader gets past follow.max_distance (40) or out of sight, and following used to give up there for good. Now,
+-- in the leader's zone, the alt runs the leader's path (the trail, ~200 yalms of it) until it's close again; with no
+-- trail, straight at the leader if it can still be seen.
+local function catch_up(player, me, zone)
+    if state.leader_zone ~= zone then return false end
+    local l = h.leader_mob(player)
+    if l and math.sqrt(l.distance or 0) < S.follow.max_distance then return false end
+    local p, at_end = nil, false
+    if S.follow.trail then p, at_end = trail_target(me, zone) end
+    if p and not (at_end and dist2(me, p.x, p.y) < 1.5) then
+        if not state.catching_up then h.log('Far behind ' .. S.leader .. ': running the path to catch up') end
+        state.catching_up = true
+        h.run_toward(me, p)
+        return true
+    end
+    if l then state.catching_up = true h.run_toward(me, l) return true end
+    return false
+end
+
 -- Called from Vanguard's movement step; returns true when it handled movement.
 function party.movement(player, me)
     -- Retreat: drop the fight and run back to the camp spot (or the leader), then hold.
@@ -234,6 +254,8 @@ function party.movement(player, me)
         local x, y = party.spot(camp.x, camp.y, camp.facing, slot(player), S.follow.formation, 0)
         return go(me, x, y, 1.5)
     end
+    if S.modules.follow and player.status == 0 and catch_up(player, me, zone) then return true end
+    state.catching_up = nil
     if not S.modules.follow or S.follow.formation == 'off' then return false end
     local l = h.leader_mob(player)
     if not l then return false end

@@ -1,6 +1,6 @@
 _addon.name = 'Vanguard'
 _addon.author = 'Daviant'
-_addon.version = '1.6.0'
+_addon.version = '1.6.2'
 _addon.commands = {'vanguard', 'vg'}
 
 --[[
@@ -884,14 +884,15 @@ end
 -- Who wins: the decision pass. A fast pass runs only when the last decision pass ran the movement step and left either
 -- the movement step's own running, or no running it wanted (if a later step in that pass stopped the movement step's
 -- run - a cast, a roll walk - the fast passes keep out of it until the next decision pass).
+local STATUS_MOUNTED = 85                        -- (player.status on a chocobo / mount: res.statuses[85] Mount)
 local function move_step()
     local p = state.tick_player
     if p then party.send_pos(p) end                      -- (the leader's position for the trail: 0.1 s while it moves)
     if not state.fast_move_ok or not p or not settings.enabled or state.away or state.resting then return end
     if state.running and state.run_by ~= 'move' then return end      -- someone else is walking us: not ours to steer
     local me = windower.ffxi.get_mob_by_target('me')
-    if not me or (me.status ~= 0 and me.status ~= 1) then return end
-    local view = setmetatable({ status = me.status }, { __index = p })
+    if not me or (me.status ~= 0 and me.status ~= 1 and me.status ~= STATUS_MOUNTED) then return end
+    local view = setmetatable({ status = me.status == STATUS_MOUNTED and 0 or me.status }, { __index = p })   -- (mounted: rides like idle)
     in_move, fast_pass = true, true
     do_movement(view)
     in_move, fast_pass = false, false
@@ -2420,6 +2421,13 @@ local function tick()
         if farm.rest_check(player) then return end                 -- resting at camp: up when a mob shows up
         if farm.rest_called_check(player) then return end          -- the farmer asked me to rest: up when full
         if not travel.rest_stand(player) then do_rest(player) end
+        return
+    end
+    -- 1.6.1 (his report 2026-12-04, "CharB is not following"): mounted (status 85, mount sync) the alt still rides after
+    -- its leader and gets off with it; before, a mount stopped everything here, so she sat on the raptor 40+ yalms behind
+    if player.status == STATUS_MOUNTED then
+        if not ef_gap then run_movement(setmetatable({ status = 0 }, { __index = player })) end
+        alts.mount_sync(player)
         return
     end
     if player.status ~= 0 and player.status ~= 1 then stop_running() return end
