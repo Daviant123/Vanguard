@@ -187,7 +187,7 @@ local function trail_target(me, zone)
     return c[nxt - 1], true                                  -- end of the trail in my zone
 end
 
--- 1.6.2 (his report 2026-12-05, "the follow on verin keeps stopping and she gets lost"): a healer stands still to cast,
+-- 1.6.2 (his report 2026-12-05, "the follow on my alt keeps stopping and she gets lost"): a healer stands still to cast,
 -- the leader gets past follow.max_distance (40) or out of sight, and following used to give up there for good. Now,
 -- in the leader's zone, the alt runs the leader's path (the trail, ~200 yalms of it) until it's close again; with no
 -- trail, straight at the leader if it can still be seen.

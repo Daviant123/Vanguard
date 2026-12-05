@@ -2423,8 +2423,8 @@ local function tick()
         if not travel.rest_stand(player) then do_rest(player) end
         return
     end
-    -- 1.6.1 (his report 2026-12-04, "CharB is not following"): mounted (status 85, mount sync) the alt still rides after
-    -- its leader and gets off with it; before, a mount stopped everything here, so she sat on the raptor 40+ yalms behind
+    -- 1.6.1 (his report 2026-12-04, "my alt is not following"): mounted (status 85, mount sync) the alt still rides after
+    -- its leader and gets off with it; before, a mount stopped everything here, so the alt sat on the raptor 40+ yalms behind
     if player.status == STATUS_MOUNTED then
         if not ef_gap then run_movement(setmetatable({ status = 0 }, { __index = player })) end
         alts.mount_sync(player)
