@@ -26,6 +26,14 @@ Action fields
   pre      job abilities used on me first, "Diffusion/Chain Affinity" (each only when ready; vg_actions prep)
   pre_mode go (one that isn't ready is left out) | wait (the action waits for it)
   ub       Unbridled spells: learning | wisdom | either (Unbridled Learning / Wisdom goes first by itself)
+  fm_min / fm_max  Dancer finishing moves held (vg_dancer)
+  step     a Dancer Step: only in melee reach, and only while its Daze on this mob needs it (vg_dancer)
+  party_above  not while anyone in the party is under this HP % (Saber Dance: the Waltzes get their turn)
+  skip_buffs  not while any of these buffs is up on me
+  skip_acts   not within 4 s of these actions (their buff may not show yet)
+  hurt_min with party_below: at least this many party members within reach (10') under it (Divine Waltz)
+  first    in the group that runs before weapon skills (emergency heals)
+  target 'ailing'  the party member carrying an ailment Healing Waltz removes (vg_dancer)
 
 Only actions the character can actually use right now (job, sub job, level,
 spells learned) are shown and executed, so sub-job abilities appear
@@ -409,20 +417,53 @@ jobs.PUP = {
     },
 }
 
+-- Dancer (1.7.0, his request 2026-12-06, from BG Wiki's Community Dancer Guide and FFXIAH's "The Last Dance III", both
+-- read in full). What the guides say, and how it is set up here:
+--   Steps first thing on a mob and right after a weapon skill (TP is low then anyway); Box Step is the one to keep
+--   at level 10 (Defense -23 %), Presto right before a Step (+5 levels, 6 finishing moves); a capped Daze is only
+--   refreshed before it runs out (vg_dancer reads the level from the game's messages). Quickstep / Feather Step on top
+--   when wanted, Stutter Step "broadly useless".
+--   Climactic Flourish right before a weapon skill (forced critical, the big one: Rudra's Storm); Building Flourish
+--   before the weapon skills while Climactic is on recast. Reverse Flourish shares Building's timer: off (zerg / solo).
+--   No Foot Rise when out of finishing moves. Saber Dance full time with full support (it blocks Waltzes); Haste Samba
+--   always (the shared Samba entry); Fan Dance for tanking (it blocks Sambas).
+--   Curing Waltz III is the efficient heal, IV / V for emergencies (each Waltz has its own timer), Divine Waltz II when 3+
+--   are hurt, Healing Waltz takes an ailment off a party member, Contradance doubles an emergency Waltz.
+--   Trance / Grand Pas (SP), Violent Flourish (stun), Chocobo Jig II: there, off.
 jobs.DNC = {
     roles = {'melee', 'tank'},
-    ws = {"Rudra's Storm", 'Pyrrhic Kleos', 'Evisceration', 'Exenterator', 'Aeolian Edge'},
+    ws = {"Rudra's Storm", 'Pyrrhic Kleos', 'Evisceration', 'Exenterator', 'Aeolian Edge', 'Dancing Edge'},
     actions = {
-        A('saber_dance', 'Saber Dance', 'Buffs', 'ja', 'Saber Dance', {buff = 'Saber Dance', on = {melee = true}}),
-        A('fan_dance', 'Fan Dance', 'Defense', 'ja', 'Fan Dance', {buff = 'Fan Dance', on = {tank = true}}),
-        A('waltz4', 'Curing Waltz IV (party heal)', 'Healing', 'ja', 'Curing Waltz IV', {target = 'lowest', party_below = 50, when = 'always', cooldown = 6, on = true}),
-        A('divine_waltz2', 'Divine Waltz II (AoE heal)', 'Healing', 'ja', 'Divine Waltz II', {party_below = 40, when = 'always', cooldown = 10}),
-        A('healing_waltz', 'Healing Waltz (remove debuff)', 'Healing', 'ja', 'Healing Waltz', {cooldown = 20}),
-        A('quickstep', 'Quickstep (lower evasion)', 'Debuffs', 'ja', 'Quickstep', {target = '<t>', cooldown = 25, on = {melee = true}}),
-        A('presto', 'Presto (before steps)', 'Offense', 'ja', 'Presto', {cooldown = 30}),
-        A('climactic', 'Climactic Flourish (before WS)', 'Offense', 'ja', 'Climactic Flourish', {tp_min = 1000, buff = 'Climactic Flourish', on = {melee = true}}),   -- (on me, needs a finishing move)
-        A('reverse_flourish', 'Reverse Flourish', 'Offense', 'ja', 'Reverse Flourish', {tp_max = 1000, cooldown = 30}),
-        A('animated_flourish', 'Animated Flourish (pull hate)', 'Defense', 'ja', 'Animated Flourish', {target = '<t>', cooldown = 30, on = {tank = true}}),
+        -- emergencies: before weapon skills (first = in the group that goes before them)
+        A('waltz5', 'Curing Waltz V (emergency, party heal)', 'Healing', 'ja', 'Curing Waltz V', {target = 'lowest', party_below = 30, when = 'always', cooldown = 4, first = true, on = true}),
+        A('waltz4', 'Curing Waltz IV (emergency, Contradance first)', 'Healing', 'ja', 'Curing Waltz IV', {target = 'lowest', party_below = 40, when = 'always', cooldown = 4, first = true, pre = 'Contradance', on = true}),
+        A('divine_waltz2', 'Divine Waltz II (3+ hurt near me)', 'Healing', 'ja', 'Divine Waltz II', {party_below = 60, hurt_min = 3, when = 'always', cooldown = 6, first = true, on = true}),
+        A('divine_waltz', 'Divine Waltz (3+ hurt near me)', 'Healing', 'ja', 'Divine Waltz', {party_below = 60, hurt_min = 3, when = 'always', cooldown = 6, first = true}),
+        -- right before a weapon skill
+        A('climactic', 'Climactic Flourish (before WS)', 'Offense', 'ja', 'Climactic Flourish', {tp_min = 1000, fm_min = 1, buff = 'Climactic Flourish', skip_buffs = {'Building Flourish'}, skip_acts = {'building', 'striking', 'ternary'}, on = {melee = true}}),   -- (on me, needs a finishing move)
+        A('building', 'Building Flourish (before WS, Climactic on recast)', 'Offense', 'ja', 'Building Flourish', {tp_min = 1000, fm_min = 1, buff = 'Building Flourish', skip_buffs = {'Climactic Flourish'}, skip_acts = {'climactic'}, on = {melee = true}}),
+        A('striking', 'Striking Flourish (before WS)', 'Offense', 'ja', 'Striking Flourish', {tp_min = 1000, fm_min = 2, buff = 'Striking Flourish', skip_buffs = {'Climactic Flourish'}, skip_acts = {'climactic', 'building'}}),
+        A('ternary', 'Ternary Flourish (before WS)', 'Offense', 'ja', 'Ternary Flourish', {tp_min = 1000, fm_min = 3, buff = 'Ternary Flourish', skip_buffs = {'Climactic Flourish'}, skip_acts = {'climactic', 'building', 'striking'}}),
+        -- dances
+        A('saber_dance', 'Saber Dance (no Waltzes while it is up)', 'Buffs', 'ja', 'Saber Dance', {buff = 'Saber Dance', party_above = 50, on = {melee = true}}),
+        A('fan_dance', 'Fan Dance (no Sambas while it is up)', 'Defense', 'ja', 'Fan Dance', {buff = 'Fan Dance', on = {tank = true}}),
+        -- heals and ailments
+        A('waltz3', 'Curing Waltz III (party heal)', 'Healing', 'ja', 'Curing Waltz III', {target = 'lowest', party_below = 60, when = 'always', cooldown = 4, on = true}),
+        A('waltz2', 'Curing Waltz II (party heal)', 'Healing', 'ja', 'Curing Waltz II', {target = 'lowest', party_below = 50, when = 'always', cooldown = 4}),
+        A('healing_waltz', 'Healing Waltz (an ailment off a party member)', 'Healing', 'ja', 'Healing Waltz', {target = 'ailing', when = 'always', cooldown = 8, on = true}),
+        -- finishing moves
+        A('no_foot_rise', 'No Foot Rise (out of finishing moves)', 'Offense', 'ja', 'No Foot Rise', {fm_max = 0, on = {melee = true, tank = true}}),
+        A('box_step', 'Box Step (Defense down, Presto first)', 'Debuffs', 'ja', 'Box Step', {target = '<t>', step = true, pre = 'Presto', on = {melee = true, tank = true}}),
+        A('quickstep', 'Quickstep (Evasion down, Presto first)', 'Debuffs', 'ja', 'Quickstep', {target = '<t>', step = true, pre = 'Presto'}),
+        A('feather_step', 'Feather Step (critical hits, Presto first)', 'Debuffs', 'ja', 'Feather Step', {target = '<t>', step = true, pre = 'Presto'}),
+        A('stutter_step', 'Stutter Step (Magic Evasion down)', 'Debuffs', 'ja', 'Stutter Step', {target = '<t>', step = true, pre = 'Presto'}),
+        A('reverse_flourish', 'Reverse Flourish (finishing moves to TP)', 'Offense', 'ja', 'Reverse Flourish', {tp_max = 1000, fm_min = 4, cooldown = 30}),
+        A('animated_flourish', 'Animated Flourish (pull hate)', 'Defense', 'ja', 'Animated Flourish', {target = '<t>', fm_min = 1, cooldown = 30, on = {tank = true}}),
+        A('violent_flourish', 'Violent Flourish (stun)', 'Debuffs', 'ja', 'Violent Flourish', {target = '<t>', fm_min = 1, cooldown = 20}),
+        -- two-hours and travel
+        A('trance', 'Trance (SP: party below 30 %)', 'Healing', 'ja', 'Trance', {party_below = 30, buff = 'Trance', when = 'combat'}),
+        A('grand_pas', 'Grand Pas (SP)', 'Offense', 'ja', 'Grand Pas', {buff = 'Grand Pas'}),
+        A('chocobo_jig2', 'Chocobo Jig II (run faster, not fighting)', 'Support', 'ja', 'Chocobo Jig II', {buff_ids = {176}, when = 'idle', cooldown = 60}),
     },
 }
 

@@ -9,6 +9,7 @@ vg_charm.lua
 vg_combat.lua
 vg_crash.lua
 vg_cure.lua
+vg_dancer.lua
 vg_easyfarm.lua
 vg_farm.lua
 vg_finish.lua

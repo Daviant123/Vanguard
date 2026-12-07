@@ -5,6 +5,7 @@ conditions, and remembers Phantom Roll totals for the Double-Up logic.
 
 local util = require('vg_util')
 local jobs = require('vg_jobs')
+local dancer = require('vg_dancer')
 
 local engine = {}
 
@@ -344,6 +345,9 @@ local function resolve_target(a, ctx)
         if not worst then return nil end
         if worst.name == p.name then return '<me>', p.buffs end
         return worst.name, ctx.buffs_of(worst, p)
+    elseif a.target == 'ailing' then                 -- Healing Waltz: who carries an ailment it removes (vg_dancer)
+        local who, bl = dancer.ailing(ctx)
+        return who, bl
     elseif a.target == '<t>' then
         if p.status ~= 1 then return nil end
         local t = windower.ffxi.get_mob_by_target('t')
@@ -422,6 +426,19 @@ local function conditions_ok(a, ctx)
     if a.tp_min and v.tp < a.tp_min then return false end
     if a.tp_max and v.tp >= a.tp_max then return false end
     if a.party_below and lowest_party_hpp(ctx) >= a.party_below then return false end
+    -- Dancer (1.7.0, vg_dancer): finishing moves held, several hurt at once (Divine Waltz), buffs that rule it out
+    if a.party_above and lowest_party_hpp(ctx) < a.party_above then return false end    -- (Saber Dance: not while someone needs a Waltz)
+    if a.fm_min and dancer.fm(p) < a.fm_min then return false end
+    if a.fm_max and dancer.fm(p) > a.fm_max then return false end
+    if a.hurt_min and dancer.hurt_count(ctx, a.party_below or 75, a.reach or 10) < a.hurt_min then return false end
+    for _, b in ipairs(a.skip_buffs or {}) do
+        if util.has_buff(p.buffs, util.buff_id(b)) then return false end
+    end
+    -- ...or one of these actions was just used (its buff icon takes a moment to show: Building Flourish went right after
+    -- Climactic in the test, which takes every finishing move)
+    for _, id in ipairs(a.skip_acts or {}) do
+        if ctx.recently('act:' .. id, 4) then return false end
+    end
     if a.no_pld and ctx.pld_in_party and ctx.pld_in_party(p) then return false end
     if a.geo_next then                                            -- Blaze of Glory: only right before a Geo spell
         local g = ctx.settings.geo or {}
@@ -458,6 +475,12 @@ local function try(a, ctx, ja_set)
 
     local target, buffs, mob = resolve_target(a, ctx)
     if not target then return false end
+    -- a Step: only within reach (melee), and only while its Daze on this mob needs it (vg_dancer: under level 10, or
+    -- about to run out) - a capped Daze gives one finishing move and costs 100 TP
+    if a.step then
+        if not mob or util.dist(mob) - (mob.model_size or 0) > (a.reach or 4) then return false end
+        if not dancer.step_due(a.name, mob.id) then return false end
+    end
     if a.once and mob and ctx.state.action_once[a.id] == mob.id then return false end
     if (a.buff or a.buff_any or a.kind == 'roll' or (a.kind == 'ma' and buffs)) and buff_up(a, buffs) then
         return false

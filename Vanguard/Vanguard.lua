@@ -1,6 +1,6 @@
 _addon.name = 'Vanguard'
 _addon.author = 'Daviant'
-_addon.version = '1.6.2'
+_addon.version = '1.7.0'
 _addon.commands = {'vanguard', 'vg'}
 
 --[[
@@ -44,6 +44,7 @@ local share = require('vg_share')
 local safety = require('vg_safety')
 local store = require('vg_store')
 local mages = require('vg_mages')
+local dancer = require('vg_dancer')
 local charm = require('vg_charm')    -- sleep a charmed party member
 local sortie = require('vg_sortie')  -- Sortie: sector, boss procs and timers, the run
 local support = require('vg_support')
@@ -2158,8 +2159,9 @@ local function load_profile(player, force_default)
     send_profile(player)
 end
 
-local function pre_ws_filter(a) return a.tp_min ~= nil end
-local function normal_filter(a) return a.tp_min == nil end
+-- (first = true: in the group before weapon skills too - a Dancer's emergency Waltz, 1.7.0)
+local function pre_ws_filter(a) return a.tp_min ~= nil or a.first == true end
+local function normal_filter(a) return a.tp_min == nil and a.first ~= true end
 
 ------------------------------------------------------------------------
 -- Main tick
@@ -2368,6 +2370,18 @@ end
 -- MP and ammo upkeep after the job abilities (one upvalue for tick instead of three, see gate)
 local function do_upkeep(player) return do_mana(player) or do_temp_mp(player) or do_scavenge(player) end
 
+-- The leader moved in the last 1.5 s (his own position, not whether I'm still walking: an alt that can't reach its
+-- spot would otherwise never buff). For the decision pass's "buffs wait while following" (1.6.3).
+local function leader_walking(player)
+    local l = leader_mob(player)
+    if not l or not l.x then state.lw_pos = nil return false end
+    local t, p = now(), state.lw_pos
+    if p and (math.abs(l.x - p.x) > 0.1 or math.abs(l.y - p.y) > 0.1) then state.lw_moved = t end
+    state.lw_pos = { x = l.x, y = l.y }
+    if not p then return true end                                  -- (first look: one pass to see whether he walks)
+    return state.lw_moved ~= nil and t - state.lw_moved < 1.5
+end
+
 local function tick()
     local player = windower.ffxi.get_player()
     if not player then state.tick_player = nil return end
@@ -2511,9 +2525,17 @@ local function tick()
     }
     if do_urgent_items(player) then return end                     -- my own Doom / Silence: before everything
     if charm.tick(player) then return end                           -- a charmed party member: asleep before he hurts anyone
+    -- 1.6.3 (his report 2026-12-05, "the bot stops to cast then cant keep up"): following a leader who is walking, out
+    -- of a fight, only what can't wait is cast (raise, cures, ailments); buffs, songs, storms, bubbles, trusts, food wait
+    -- until the leader stops - each cast stood the alt still while he walked on. Abilities don't stop the walk: kept.
+    local walking = not ef_gap and not settings.modules.farm and settings.modules.follow and player.status == 0
+        and not party_engaged(player) and leader_walking(player)
+    local URGENT = {raise = true, cures = true, ailments = true, fighting = true, abilities = true, ws = true}
+    state.walk_hold = walking or nil                               -- (the status box can say so; no chat line: he walks a lot)
     for _, k in ipairs(priority_order(player.main_job)) do
-        if groups[k]() then return end
+        if (not walking or URGENT[k]) and groups[k]() then return end
     end
+    if walking then return end
     local _ = alts.upkeep(player) or do_rest(player) or do_trusts(player) or farm_tick(player)
 end
 
@@ -2811,6 +2833,7 @@ windower.register_event('action', function(act)
     local first = act.targets and act.targets[1]
     local first_action = first and first.actions and first.actions[1]
     mages.on_action(act, player, res)
+    dancer.on_action(act, player)                 -- (a Step's Daze level on the mob, 1.7.0)
     -- Sortie: Degei / Aita's TP moves, and a proc element landing on them (anyone's spell)
     if act.category == 11 then
         local am, ab = windower.ffxi.get_mob_by_id(act.actor_id), res.monster_abilities[act.param]
