@@ -1,6 +1,6 @@
 _addon.name = 'Vanguard'
 _addon.author = 'Daviant'
-_addon.version = '1.9.3'
+_addon.version = '1.10.0'
 _addon.commands = {'vanguard', 'vg'}
 
 --[[
@@ -107,9 +107,9 @@ local defaults = {
     stop_on_job = true,     -- ...and when the job or sub job changes (same request)
     -- formation: spread (fan behind the leader), line (single file) or off (plain follow)
     -- move_tick (Silmaril audit 1.1): seconds between movement / steering passes (following, formation, trail, closing
-    -- in on the mob), between the 0.25 s decision passes. 0 (the default, as before 1.2.0; or as much as tick) =
-    -- movement only with the decisions. 0.1 = steering 10 times a second (try it: //vg set follow.move_tick 0.1)
-    follow = { distance = 2.5, max_distance = 40, formation = 'spread', trail = true, move_tick = 0 },
+    -- in on the mob), between the 0.25 s decision passes. 0 (or as much as tick) = movement only with the decisions.
+    -- 0.1 = steering 10 times a second (the default since 1.10.0; fast_set: switched to 0.1 once per character)
+    follow = { distance = 2.5, max_distance = 40, formation = 'spread', trail = true, move_tick = 0.1, fast_set = false },
     party = { accept = true },          -- accept party invites from the leader / other Vanguard characters
     -- disengage: stop when the leader stops; defend: fight back when attacked while the leader is idle
     assist = { engage = true, approach = true, melee_range = 3.0, engage_range = 25, disengage = true, defend = true,
@@ -190,6 +190,7 @@ local defaults = {
              plan_mpp = 40 },
     -- White Mage (1.3.0, audit 2.2): afflatus = the stance kept up, solace | misery (one at a time; solace = as before)
     whm = { afflatus = 'solace' },
+    pup = { maneuvers = '' },             -- Puppetmaster (1.10.0): the maneuvers to keep up, e.g. 'Fire,Fire,Wind' ('' = the single toggles)
     bst = { jug = '' },                   -- Beastmaster: the jug for Call Beast / Bestial Loyalty ('' = the one equipped)
     -- Summon trusts (spell names) until the party has party_size members.
     trusts = { list = '', party_size = 5 },
@@ -1159,6 +1160,16 @@ local function housekeeping(player)
             if #said > 0 then log('Vanguard 1.6.0 moved: ' .. table.concat(said, '; ')) end
             store.save(settings)
         end
+        -- 1.10.0 (his "smoother walking"): steering 10 times a second for everyone, once per character; a speed he
+        -- picks afterwards (Job tab > Movement speed) is kept
+        if not settings.follow.fast_set then
+            settings.follow.fast_set = true
+            if (tonumber(settings.follow.move_tick) or 0) <= 0 then
+                settings.follow.move_tick = 0.1
+                log('Smoother walking: steering 10 times a second now (Job tab > Movement speed to change it)')
+            end
+            store.save(settings)
+        end
     end
     -- reloaded while running: carry on (farming too: a new run from the same camp), and forget the marker
     if resuming then
@@ -1909,6 +1920,7 @@ end)
 
 windower.register_event('zone change', function(new_id, old_id)
     local was_running = settings.enabled
+    local pushed, ran_after = state.zone_push_until ~= nil, state.running and state.run_by == 'move'
     stop_running()
     warp.on_zone()
     local ran_out = zonelines.on_zone(new_id, old_id)       -- (1.7.7: ran through a zone exit while farming: goes back)
@@ -1926,7 +1938,11 @@ windower.register_event('zone change', function(new_id, old_id)
     state.farm_pulled, state.farm_pull_try, state.route, state.wp, state.resting, state.wp_route = {}, {}, nil, 1, false, nil
     state.action_once = {}
     state.zone_push_until, state.zone_push = nil, nil
-    if settings.pause_on_zone and was_running then
+    if settings.pause_on_zone and was_running and party.followed_through(new_id, old_id, pushed, ran_after) then
+        -- 1.10.0: walked through a zone line after the leader: keep following, like a real party (farming stops)
+        if settings.modules.farm then settings.modules.farm = false store.save(settings) end
+        log('Followed ' .. settings.leader .. ' through the zone line: still following (farming stopped)')
+    elseif settings.pause_on_zone and was_running then
         settings.enabled = false
         settings.modules.farm = false
         store.save(settings)

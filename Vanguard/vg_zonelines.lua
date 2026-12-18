@@ -97,17 +97,41 @@ function zl.count(z) return #(known[z or zone()] or {}) end
 ------------------------------------------------------------------------
 -- every pass: where we are (for learning an exit run through)
 ------------------------------------------------------------------------
+local anchor, moved_at = nil, -100           -- (1.10.0: moving by hand counts too, for walked_through)
 function zl.track(me)
     if not me then return end
-    last = { zone = zone(), x = me.x, y = me.y, t = clock(), running = state.running and true or false,
-             farming = (S.modules.farm and S.enabled) and true or false }
+    local z = zone()
+    if not anchor or anchor.zone ~= z or math.abs(me.x - anchor.x) + math.abs(me.y - anchor.y) > 1.5 then
+        if anchor and anchor.zone == z then moved_at = clock() end
+        anchor = { zone = z, x = me.x, y = me.y }
+    end
+    last = { zone = z, x = me.x, y = me.y, z = me.z, t = clock(), running = state.running and true or false,
+             farming = (S.modules.farm and S.enabled) and true or false, moved_at = moved_at }
 end
+
+-- 1.10.0: the last zone change was a walk through a zone line (not a warp, a menu or a KO): moving (by Vanguard or by
+-- hand) in the 15 s before it, and the last spot seen within 12 yalms of an exit known for that zone. Set by on_zone.
+zl.WALK_NEAR, zl.WALK_SECS = 12, 15
+local walked = false
+function zl.walked_through() return walked end
+local function near_known(l)
+    for _, e in ipairs(known[l.zone] or {}) do
+        if not (e[6] and l.z and math.abs(l.z - e[6]) > zl.FLOOR)
+           and math.sqrt((e[1] - l.x) ^ 2 + (e[2] - l.y) ^ 2) < zl.WALK_NEAR then return true end
+    end
+    return false
+end
+local before = nil                                   -- (the last spot before the latest zone change)
+function zl.last_spot_before() return before end
 
 -- the zone changed (called before farming is stopped). True when it ran through an exit while farming.
 function zl.on_zone(new_id, old_id)
     new_id, old_id = tonumber(new_id), tonumber(old_id)
     local l = last
     last = nil
+    before = l
+    walked = (l and old_id and l.zone == old_id and (l.running or clock() - (l.moved_at or -100) < zl.WALK_SECS)
+              and near_known(l)) and true or false
     if back and new_id == back.to then
         back = nil
         h.stop_running()

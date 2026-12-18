@@ -353,6 +353,16 @@ jobs.SMN = {
         A('crystal_blessing', 'Crystal Blessing (Shiva)', 'Support', 'ja', 'Crystal Blessing', {pet = 'present', avatar = 'Shiva', when = 'combat', cooldown = 180}),
         A('assault', 'Assault (send avatar in)', 'Pet', 'ja', 'Assault', {target = '<bt>', pet = 'present', when = 'combat', once = true, on = {pet = true}}),
         A('apogee', 'Apogee', 'Pet', 'ja', 'Apogee', {pet = 'present', when = 'combat'}),
+        -- 1.10.0 (pick by number, like the Beastmaster's Pet move 1-4): the avatar that's out, 1 = its strongest pact
+        -- (the last in the game's Blood Pact menu). Rage on the mob in fights; Ward on me (a buff Ward waits while it's up).
+        A('rage_1', 'Rage pact 1', 'Pet', 'rage', 1, {pet = 'present', when = 'combat', cooldown = 3}),
+        A('rage_2', 'Rage pact 2', 'Pet', 'rage', 2, {pet = 'present', when = 'combat', cooldown = 3}),
+        A('rage_3', 'Rage pact 3', 'Pet', 'rage', 3, {pet = 'present', when = 'combat', cooldown = 3}),
+        A('rage_4', 'Rage pact 4', 'Pet', 'rage', 4, {pet = 'present', when = 'combat', cooldown = 3}),
+        A('ward_1', 'Ward pact 1', 'Pet', 'ward', 1, {pet = 'present', when = 'combat', cooldown = 30}),
+        A('ward_2', 'Ward pact 2', 'Pet', 'ward', 2, {pet = 'present', when = 'combat', cooldown = 30}),
+        A('ward_3', 'Ward pact 3', 'Pet', 'ward', 3, {pet = 'present', when = 'combat', cooldown = 30}),
+        A('ward_4', 'Ward pact 4', 'Pet', 'ward', 4, {pet = 'present', when = 'combat', cooldown = 30}),
     },
 }
 
@@ -417,9 +427,12 @@ jobs.PUP = {
         A('activate', 'Activate automaton', 'Pet', 'ja', 'Activate', {pet = 'none', when = 'idle', on = true}),
         A('deus_ex', 'Deus Ex Automata (if Activate is down)', 'Pet', 'ja', 'Deus Ex Automata', {pet = 'none', when = 'idle', on = true}),
         A('deploy', 'Deploy (send automaton in)', 'Pet', 'ja', 'Deploy', {target = '<t>', pet = 'present', once = true, on = true}),
-        A('fire_maneuver', 'Fire Maneuver', 'Pet', 'ja', 'Fire Maneuver', {buff = 'Fire Maneuver', pet = 'present', when = 'combat', on = {pet = true}}),
-        A('wind_maneuver', 'Wind Maneuver', 'Pet', 'ja', 'Wind Maneuver', {buff = 'Wind Maneuver', pet = 'present', when = 'combat', on = {pet = true}}),
-        A('light_maneuver', 'Light Maneuver', 'Pet', 'ja', 'Light Maneuver', {buff = 'Light Maneuver', pet = 'present', when = 'combat', on = {pet = true}}),
+        -- 1.10.0: the maneuvers picked in the app's Puppetmaster box (up to 3, e.g. Fire, Fire, Wind); once picked, the
+        -- single ones below stand aside (maneuver = true)
+        A('maneuver_set', 'Keep the picked maneuvers up', 'Pet', 'maneuvers', 'set', {pet = 'present', when = 'combat', cooldown = 2, on = true}),
+        A('fire_maneuver', 'Fire Maneuver', 'Pet', 'ja', 'Fire Maneuver', {buff = 'Fire Maneuver', pet = 'present', when = 'combat', maneuver = true, on = {pet = true}}),
+        A('wind_maneuver', 'Wind Maneuver', 'Pet', 'ja', 'Wind Maneuver', {buff = 'Wind Maneuver', pet = 'present', when = 'combat', maneuver = true, on = {pet = true}}),
+        A('light_maneuver', 'Light Maneuver', 'Pet', 'ja', 'Light Maneuver', {buff = 'Light Maneuver', pet = 'present', when = 'combat', maneuver = true, on = {pet = true}}),
         A('repair', 'Repair when automaton is low (needs oil)', 'Pet', 'ja', 'Repair', {pet = 'present', pet_hpp_below = 50, cooldown = 90}),
         A('cooldown', 'Cooldown (when overloaded)', 'Pet', 'ja', 'Cooldown', {pet = 'present', need_buff = 'Overload', cooldown = 30}),
     },

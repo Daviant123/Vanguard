@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-var panelVersion = "2.6.3" // set by -X for tests; the published version
+var panelVersion = "2.7.0" // set by -X for tests; the published version
 
 // how often the panel looks for a newer version (was 6 hours: his open window stayed several versions behind)
 var updateEvery = time.Hour

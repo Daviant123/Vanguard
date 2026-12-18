@@ -233,7 +233,7 @@ table.sgrid .na { color: var(--line); }
 <body>
 <header>
   <h1><span>VANGUARD</span> CONTROL</h1>
-  <button class="primary" onclick="setupParty()" title="The selected character leads; everyone else follows and uses their job's setup">Set up party</button>
+  <button class="primary" onclick="setupParty()" title="One click: the selected character leads and invites the others into the party, a healer is picked (White Mage first), everyone else follows and assists. Then Start all.">Set up party</button>
   <button class="go" onclick="post('*','on')">Start all</button>
   <button class="stop" onclick="post('*','off')">Stop all</button>
   <label class="chk" id="autostartbox" title="On: characters start by themselves when they log in or Vanguard reloads. Off: they wait for Start.">
@@ -303,9 +303,20 @@ function send(cmd) {
   if (cmd.trim() === "rolls") return;      // "— pick a set —"
   if (selected) post(selected, cmd);
 }
+// One-click party (2.7.0, his ask): the selected character leads and invites the others; the healer is a character whose
+// job can heal (White Mage first, then Scholar, Red Mage, ...; the leader only if nobody else can); the rest follow.
+const HEAL_ORDER = ["WHM", "SCH", "RDM", "GEO", "PLD", "BLU", "DNC", "RUN"];
+function pickHealer(leader) {
+  const job = n => (((chars[n] || {}).profile) || {}).job || "";
+  const can = n => arr((((chars[n] || {}).profile) || {}).roles).some(r => r.id === "healer");
+  const rank = n => { const i = HEAL_ORDER.indexOf(job(n)); return i < 0 ? 99 : i; };
+  const c = onlineNames().filter(can).sort((a, b) => ((a === leader) - (b === leader)) || (rank(a) - rank(b)));
+  return c[0] || "";
+}
 function setupParty() {
   if (!selected) { alert("Click the character you play first. It becomes the leader."); return; }
-  fetch("/api/setup?leader=" + encodeURIComponent(selected));
+  const healer = pickHealer(selected);
+  fetch("/api/setup?leader=" + encodeURIComponent(selected) + "&healer=" + encodeURIComponent(healer));
 }
 function selectChar(name) { selected = name; bodyKey = headKey = listKey = ""; render(); if (tab === "farm") radarPoll(); }
 // Simple / Full view (2.3.0, his request 2026-11-29: "the program has become a bit clunky and bloated ... easier to
@@ -733,6 +744,17 @@ function jobExtras(p) {
   if (job === "BST") out.push(`<div class="box"><h3>Beastmaster</h3><div class="row" style="align-items:flex-end">
     <label class="field" title="Vanguard puts this jug in the ammo slot right before Call Beast / Bestial Loyalty. 'The one equipped' = as before.">Pet to call ${sel("set bst.jug ", withCur([{v: "", l: "the jug equipped"}].concat(arr(x.bst_jugs).map(n => ({v: n, l: n}))), x.bst_jug || "", v => v), x.bst_jug || "")}</label></div>
     <div class="hint">Pet moves: tick "Pet move 1" to "Pet move 4" in the list above (the numbers follow the game's Ready menu for the pet that's out). Used while the pet fights, when enough Ready charges are up.</div></div>`);
+  // Summoner / Puppetmaster (1.10.0): pacts and maneuvers picked by number / from a list instead of typed names
+  if (job === "SMN") out.push(`<div class="box"><h3>Summoner</h3>
+    <div class="hint">Blood Pacts: tick "Rage pact 1-4" (on the mob in fights) or "Ward pact 1-4" (buffs / heals) in the list above. The numbers count from the avatar's strongest pact (the last one in the game's Blood Pact menu); the list shows each pact's name while an avatar is out. A Ward buff isn't used again while it is still up.</div></div>`);
+  if (job === "PUP") {
+    const picks = String(x.pup_maneuvers || "").split(",").map(s => s.trim()).filter(Boolean);
+    const els = ["Fire", "Ice", "Wind", "Earth", "Thunder", "Water", "Light", "Dark"];
+    const slot = i => `<select id="pupMan${i}" onchange="send('set pup.maneuvers ' + [0,1,2].map(j => document.getElementById('pupMan' + j).value).filter(Boolean).join(','))">${[""].concat(els).map(e => `<option value="${e}"${(picks[i] || "") === e ? " selected" : ""}>${e || "—"}</option>`).join("")}</select>`;
+    out.push(`<div class="box"><h3>Puppetmaster</h3><div class="row" style="align-items:flex-end;gap:6px">
+      <label class="field" title="Vanguard keeps these maneuvers up while the automaton fights (Keep the picked maneuvers up). Once any is picked, the single Fire / Wind / Light Maneuver ticks stand aside.">Maneuvers to keep up ${slot(0)} ${slot(1)} ${slot(2)}</label></div>
+      <div class="hint">Pick up to three (the same one twice counts twice, e.g. Fire, Fire, Wind). All three on "—" = the single maneuver ticks in the list above, as before.</div></div>`);
+  }
   if (job === "COR") out.push(`<div class="box"><h3>Corsair</h3><div class="row" style="align-items:flex-end">
     <label class="field">Rolls ${sel("rolls ", [{v: "", l: "— pick a set —"}, {v: "melee", l: "Melee: Samurai + Chaos"}, {v: "magic", l: "Magic: Wizard's + Warlock's"},
       {v: "accuracy", l: "Accuracy: Hunter's + Chaos"}, {v: "tank", l: "Tank: Fighter's + Samurai"}, {v: "crit", l: "Crit: Rogue's + Chaos"},
@@ -997,7 +1019,7 @@ function teamTab(c, p) {
   // Phase 2 item 2.10 (ease of use): Party and Movement come first, in both views
   const partyMove = `<div class="cols">
       <div class="box"><h3>Party</h3><div class="btns">
-        <button class="primary" onclick="setupParty()">Set up party (${esc(selected || "")} leads)</button>
+        <button class="primary" onclick="setupParty()" title="Invites everyone into the party, picks the healer, the others follow and assist ${esc(selected || "")}">Set up party (${esc(selected || "")} leads${pickHealer(selected) ? ", " + esc(pickHealer(selected)) + " heals" : ""})</button>
         <button onclick="lead('party')" title="Invites every character running Vanguard">Invite everyone</button></div>
         ${chk("Accept party invites by themselves (everyone)", x.accept, "__all party accept on", "__all party accept off")}
         ${loadOthersRow()}

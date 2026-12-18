@@ -270,6 +270,33 @@ function party.movement(player, me)
     return go(me, x, y, 1)
 end
 
+-- 1.10.0 (his "follow the leader through zone lines"): this zone change was walking after the leader through a zone
+-- line, so the bot stays on and keeps following (farming still stops). Not after a warp (vg_warp) or a copied menu
+-- (vg_mirror, last 60 s). Walking after him = the push through the line was on, or I was running after him (the
+-- movement step's run), or he is already in the new zone and I was moving right by a known exit (vg_zonelines) or by the
+-- spot he left the old zone from (his last crumb there).
+-- pushed / ran_after: state.zone_push_until / a movement-step run, taken before the zone change cleared them.
+function party.followed_through(new_id, old_id, pushed, ran_after)
+    if (S.leader or '') == '' or not (S.modules and S.modules.follow) then return false end
+    if state.warp then return false end
+    local mir = package.loaded.vg_mirror
+    if mir and mir.recent and mir.recent(60) then return false end
+    if pushed or ran_after then return true end
+    new_id, old_id = tonumber(new_id), tonumber(old_id)
+    if tonumber(state.leader_zone) ~= new_id then return false end
+    local zlx = package.loaded.vg_zonelines
+    if zlx and zlx.walked_through and zlx.walked_through() then return true end
+    local l = zlx and zlx.last_spot_before and zlx.last_spot_before() or nil
+    if not (l and l.zone == old_id and clock() - (l.moved_at or -100) < 15) then return false end
+    local c = state.crumbs or {}
+    for i = #c, 1, -1 do
+        if c[i].zone == old_id then
+            return math.sqrt((c[i].x - l.x) ^ 2 + (c[i].y - l.y) ^ 2) < 10
+        end
+    end
+    return false
+end
+
 -- //vg hold / come / camp on the leader: tell the alts.
 function party.order(player, what, arg)
     if what == 'retreat' then

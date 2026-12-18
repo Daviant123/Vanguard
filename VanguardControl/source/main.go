@@ -302,17 +302,49 @@ func (h *hub) handleLeader(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// setupCommands: what "Set up party" sends to each character (2.7.0, his "one-click party setup": who leads, who
+// heals, who follows). The leader leads (follows nobody) and invites the others into the game party; everyone loads
+// its job's recommended setup; the healer (picked by the page: a character whose job can heal, the White Mage first)
+// takes the healer role; everyone but the leader follows and assists the leader. Nobody is started: Start all does that.
+func setupCommands(names []string, leader, healer string) map[string][]string {
+	out := map[string][]string{}
+	for _, n := range names {
+		var c []string
+		if n == leader {
+			c = append(c, "leader none")
+		} else {
+			c = append(c, "leader "+leader)
+		}
+		c = append(c, "autosetup")
+		if healer != "" && n == healer {
+			c = append(c, "role healer")
+		}
+		if n != leader {
+			c = append(c, "follow on", "assist on")
+		}
+		out[n] = c
+	}
+	if _, ok := out[leader]; ok && len(names) > 1 {
+		out[leader] = append(out[leader], "party")
+	}
+	return out
+}
+
 func (h *hub) handleSetup(w http.ResponseWriter, r *http.Request) {
 	leader := r.URL.Query().Get("leader")
-	for _, n := range h.names() {
-		if n == leader {
-			h.send(n, "leader none")
-		} else {
-			h.send(n, "leader "+leader)
+	healer := r.URL.Query().Get("healer")
+	names := h.names()
+	cmds := setupCommands(names, leader, healer)
+	for _, n := range names {
+		for _, c := range cmds[n] {
+			h.send(n, c)
 		}
-		h.send(n, "autosetup")
 	}
-	h.addLog("Party set up: %s leads, everyone else follows and uses their job's recommended setup.", leader)
+	who := "everyone else follows"
+	if healer != "" {
+		who = healer + " heals, everyone else follows"
+	}
+	h.addLog("Party set up: %s leads, %s and uses their job's recommended setup; party invites sent. Press Start all when ready.", leader, who)
 	w.WriteHeader(http.StatusNoContent)
 }
 

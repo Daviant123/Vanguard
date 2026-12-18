@@ -54,6 +54,58 @@ local function ready_charges()
 end
 engine.ready_charges = ready_charges
 
+------------------------------------------------------------------------
+-- Summoner: Blood Pacts by number, Puppetmaster: the maneuvers to keep up (1.10.0)
+------------------------------------------------------------------------
+-- The avatar's pacts of one kind the game lists for me now (the avatar that's out), strongest first: 1 = the last in
+-- the game's Blood Pact menu (the highest-level one). Astral Flow pacts (no MP cost) are left out.
+local PACT_KIND = { rage = 'BloodPactRage', ward = 'BloodPactWard' }
+local function pacts(kind)
+    local out, want = {}, PACT_KIND[kind]
+    local ab = windower.ffxi.get_abilities()
+    for _, id in pairs(ab and ab.job_abilities or {}) do
+        local ja = require('resources').job_abilities[id]
+        if ja and ja.type == want and (ja.mp_cost or 0) > 0 then out[#out + 1] = ja end
+    end
+    table.sort(out, function(a, b) return a.id > b.id end)
+    return out
+end
+engine.pacts = pacts
+
+-- Puppetmaster: pup.maneuvers = "Fire,Fire,Wind" (up to 3). The next one to use, or nil: one whose count is short,
+-- and only while there's room (under 3 up) or one up that isn't wanted (a 4th pushes the oldest off).
+local MANEUVER_BUFF = { Fire = 300, Ice = 301, Wind = 302, Earth = 303, Thunder = 304, Water = 305, Light = 306, Dark = 307 }
+engine.MANEUVERS = { 'Fire', 'Ice', 'Wind', 'Earth', 'Thunder', 'Water', 'Light', 'Dark' }
+function engine.maneuver_picks(settings)
+    local out = {}
+    local raw = settings.pup and settings.pup.maneuvers or ''
+    if type(raw) == 'table' then raw = table.concat(raw, ',') end      -- (config may hand back "a,b" as a list)
+    for word in tostring(raw):gmatch('[^,]+') do
+        local w = word:gsub('^%s+', ''):gsub('%s+$', ''):gsub('%s*[Mm]aneuver$', '')
+        w = w:sub(1, 1):upper() .. w:sub(2):lower()
+        if MANEUVER_BUFF[w] and #out < 3 then out[#out + 1] = w end
+    end
+    return out
+end
+function engine.maneuver_next(settings, buffs)
+    local picks = engine.maneuver_picks(settings)
+    if #picks == 0 then return nil end
+    local want, have, total = {}, {}, 0
+    for _, w in ipairs(picks) do want[w] = (want[w] or 0) + 1 end
+    for _, b in ipairs(buffs or {}) do
+        for el, id in pairs(MANEUVER_BUFF) do
+            if b == id then have[el] = (have[el] or 0) + 1 total = total + 1 end
+        end
+    end
+    local surplus = false
+    for el, n in pairs(have) do if n > (want[el] or 0) then surplus = true end end
+    if total >= 3 and not surplus then return nil end
+    for _, w in ipairs(picks) do
+        if (have[w] or 0) < want[w] then return w end
+    end
+    return nil
+end
+
 -- The jug item names this character has (inventory and wardrobes - /equip takes them from there), sorted.
 local JUG_BAGS = { 0, 8, 10, 11, 12, 13, 14, 15, 16 }
 function engine.jugs()
@@ -301,6 +353,10 @@ function engine.available(action, player, ja_set)
         return true
     elseif action.kind == 'ready' then                 -- (a Beastmaster with Ready / Sic)
         return player.main_job == 'BST' and (ja_set[251] or ja_set[72]) == true
+    elseif action.kind == 'rage' or action.kind == 'ward' then   -- (a Summoner)
+        return player.main_job == 'SMN'
+    elseif action.kind == 'maneuvers' then             -- (a Puppetmaster)
+        return player.main_job == 'PUP'
     end
     return false
 end
@@ -371,6 +427,11 @@ function engine.list(profile, player)
                 local mv = pet_moves()[a.name]
                 label = mv and ('%s: %s (%d charge%s)'):format(a.label, mv.en, mv.mp_cost or 1, (mv.mp_cost or 1) == 1 and '' or 's')
                     or (a.label .. (#pet_moves() > 0 and ': this pet has no such move' or ' (call a pet to see its moves)'))
+            elseif a.kind == 'rage' or a.kind == 'ward' then   -- "Rage pact 1: Predator Claws (164 MP)" with an avatar out
+                local list = pacts(a.kind)
+                local bp = list[a.name]
+                label = bp and ('%s: %s (%d MP)'):format(a.label, bp.en, bp.mp_cost or 0)
+                    or (a.label .. (#list > 0 and ': this avatar has no such pact' or ' (summon an avatar to see its pacts)'))
             end
             local row = { id = a.id, label = label, group = a.group, on = engine.enabled(a, profile), limits = limits, custom = a.custom or nil }
             row.owned = engine.owner and engine.owner(a) or nil      -- "handled by the Buffs tab / EasyFarm's ... list"
@@ -489,6 +550,7 @@ local function conditions_ok(a, ctx)
     if a.no_panic and package.loaded.vg_heal and package.loaded.vg_heal.panic() then return false end
     if a.hpp_above and v.hpp <= a.hpp_above then return false end      -- (Berserk and the like: not while hurt)
     if a.need_buff and not util.has_buff(p.buffs, util.buff_id(a.need_buff)) then return false end   -- Cooldown: Overload
+    if a.maneuver and #engine.maneuver_picks(ctx.settings) > 0 then return false end   -- (1.10.0: the picked set decides)
     if a.need_rune then                                                -- Vallation / Valiance / Pflug work off the runes up
         local rune = false
         for id = 523, 530 do if util.has_buff(p.buffs, id) then rune = true break end end
@@ -604,6 +666,24 @@ local function try(a, ctx, ja_set)
         if ready_charges() < (mv.mp_cost or 1) then return false end
         done = ctx.use_ja(mv, '<me>')
         if done then ctx.log(('Pet move %d: %s'):format(a.name, mv.en)) end
+    elseif a.kind == 'rage' or a.kind == 'ward' then
+        if ctx.amnesia(p) then return false end
+        local bp = pacts(a.kind)[a.name]
+        if not bp or not windower.ffxi.get_mob_by_target('pet') then return false end
+        if not util.ability_ready(bp) then return false end                 -- (the Rage / Ward timer)
+        if ((p.vitals or {}).mp or 0) < (bp.mp_cost or 0) then return false end
+        local enemy = util.targets(bp, 'Enemy') and true or false      -- (resources gives targets as a set of names)
+        if enemy and not (mob or (ctx.battle_target and ctx.battle_target())) then return false end
+        if not enemy and bp.status and util.has_buff(buffs or p.buffs, bp.status) then return false end   -- (a Ward buff still up)
+        done = ctx.use_ja(bp, enemy and '<bt>' or '<me>')
+        if done then ctx.log(('%s: %s'):format(a.label, bp.en)) end
+    elseif a.kind == 'maneuvers' then
+        if ctx.amnesia(p) then return false end
+        local el = engine.maneuver_next(ctx.settings, p.buffs)
+        local ja = el and util.ability(el .. ' Maneuver')
+        if not ja or not util.ability_ready(ja) then return false end
+        done = ctx.use_ja(ja, '<me>')
+        if done then ctx.log(el .. ' Maneuver (picked set: ' .. table.concat(engine.maneuver_picks(ctx.settings), ', ') .. ')') end
     elseif a.kind == 'ra' then
         local pre = prep(a, ctx, ja_set) if pre then return pre == 'sent' end
         windower.send_command('input /ra <t>')

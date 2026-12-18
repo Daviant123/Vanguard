@@ -304,6 +304,7 @@ function menu.extra(settings)
         hud_tp = settings.hud and settings.hud.tp == true or false,
         -- 1.3.0 (CurePlease audit 2.2 / 2.6; Control 2.1.0's Job tab): the White Mage's Afflatus stance, Indi only in fights
         bst_jug = settings.bst and settings.bst.jug or '',
+        pup_maneuvers = settings.pup and settings.pup.maneuvers or '',   -- (1.10.0: the Puppetmaster box's picks)
         bst_jugs = (function()           -- (only a Beastmaster gets the list of jugs it carries)
             local p = windower.ffxi.get_player()
             if not p or p.main_job ~= 'BST' then return nil end

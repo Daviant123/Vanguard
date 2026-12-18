@@ -42,6 +42,9 @@ function mirror.on() return S.mirror and S.mirror.on == true end
 
 -- true while this alt runs to an NPC for a mirrored menu (other modules could leave movement / casting alone then)
 function mirror.walking() return walking_now end
+-- 1.10.0: a copied menu step ran in the last secs seconds (a zone change then was a warp / menu, not a walk)
+local step_at = -100
+function mirror.recent(secs) return clock() - step_at < (secs or 60) end
 
 local WALK_START, WALK_STOP, WALK_GIVEUP, WALK_MAX = 5, 3, 20, 60   -- yalms, yalms, seconds, yalms
 
@@ -277,6 +280,7 @@ local function worker()
             last = clock()                                   -- (could not get there: why() said so, queue dropped)
         elseif step then
             last = clock()
+            step_at = clock()
             local ok, go, wait = pcall(run, step)
             if not ok then why('error: ' .. tostring(go)) end
             if ok and go and wait == 'menu' then          -- (waiting happens here, outside pcall)
