@@ -10,9 +10,12 @@ vg_combat.lua
 vg_crash.lua
 vg_cure.lua
 vg_dancer.lua
+vg_decide.lua
 vg_easyfarm.lua
 vg_farm.lua
 vg_finish.lua
+vg_guard.lua
+vg_heal.lua
 vg_hud.lua
 vg_items.lua
 vg_jobs.lua
@@ -21,8 +24,11 @@ vg_mages.lua
 vg_menu.lua
 vg_merge160.lua
 vg_mirror.lua
+vg_nav.lua
 vg_party.lua
+vg_paths.lua
 vg_plan.lua
+vg_profile.lua
 vg_quick.lua
 vg_safety.lua
 vg_scan.lua
@@ -43,4 +49,6 @@ vg_update.lua
 vg_util.lua
 vg_warp.lua
 vg_wschain.lua
+vg_zonedata.lua
+vg_zonelines.lua
 README.md

@@ -17,6 +17,7 @@ All over Windower's local IPC; the commands themselves are normal game / Windowe
 ]]
 
 local share = {}
+local util = require('vg_util')
 local S, state, h
 
 local function clock() return os.clock() end
@@ -114,6 +115,24 @@ function share.on_raise(player, from, target)
 end
 
 ------------------------------------------------------------------------
+-- Sleep immunity (Phase 2 item 2.8): "vg_sleepimm <mob id>" when Sleep has no effect on a mob (or it completely
+-- resists, or resisted 3 times without ever landing): the others stop trying sleep on that mob too (mages.crowd /
+-- the enfeebler read state.sleep_immune).
+------------------------------------------------------------------------
+function share.sleep_immune(mob_id)
+    windower.send_ipc_message(('vg_sleepimm %d'):format(mob_id))
+end
+
+function share.on_sleep_immune(mob_id)
+    mob_id = tonumber(mob_id)
+    if not mob_id then return end
+    state.sleep_immune = state.sleep_immune or {}
+    state.sleep_immune[mob_id] = true
+    state.slept = state.slept or {}
+    state.slept[mob_id] = nil
+end
+
+------------------------------------------------------------------------
 -- Sending commands to the other characters
 ------------------------------------------------------------------------
 local function run(cmd)
@@ -130,7 +149,53 @@ end
 function share.on_send(player, from, who, cmd)
     if from:lower() == player.name:lower() then return end
     if who ~= '*' and who ~= '**' and who:lower() ~= player.name:lower() then return end
+    local pmob, phealer = cmd:match('^vg:provoke (%d+) (%S+)$')
+    if pmob then share.on_provoke(player, tonumber(pmob), phealer) return end
     run(cmd)
+end
+
+------------------------------------------------------------------------
+-- Provoke for a healer who is being hit (Phase 2, 2.6). The healer's Vanguard sends "vg:provoke <mob id> <healer>"
+-- over the send path above (vg_send ... *); the tank's Vanguard answers with /ja "Provoke" on that mob when it has
+-- Provoke ready - a normal game command, on <t> or <bt> when that is the mob (picking a mob by its id would take a
+-- packet, so a mob that is neither is left to the healer's own defence). Who answers: a character on the tank role,
+-- or a Paladin / Rune Fencer; share.provoke false (//vg set share.provoke false) = never.
+------------------------------------------------------------------------
+function share.provoke(player, mob_id)
+    windower.send_ipc_message(('vg_send %s * vg:provoke %d %s'):format(player.name, mob_id, player.name))
+end
+
+local PROVOKE_RANGE = 17
+function share.on_provoke(player, mob_id, healer)
+    if S.share and S.share.provoke == false then return false end
+    if S.enabled == false then return false end
+    local role = state.profile and state.profile.role or ''
+    if role ~= 'tank' and player.main_job ~= 'PLD' and player.main_job ~= 'RUN' then return false end
+    if (player.status ~= 0 and player.status ~= 1) or util.has_buff(player.buffs, 16) or util.incapacitated(player.buffs) then return false end
+    local ja = util.ability('Provoke')
+    if not ja or not util.ability_ready(ja) then return false end
+    state.provoked = state.provoked or {}
+    if clock() - (state.provoked[mob_id] or -99) < 8 then return false end
+    local mob = windower.ffxi.get_mob_by_id(mob_id)
+    if not mob or mob.spawn_type ~= 16 or (mob.hpp or 0) <= 0 or util.dist(mob) > PROVOKE_RANGE then return false end
+    local tgt
+    local t, bt = windower.ffxi.get_mob_by_target('t'), windower.ffxi.get_mob_by_target('bt')
+    if t and t.id == mob.id then tgt = '<t>' elseif bt and bt.id == mob.id then tgt = '<bt>' end
+    if not tgt then
+        -- (2.6 review: say why nothing happened - a mob that is neither my target nor the battle target can't be picked
+        -- without a packet; once per mob every 15 s)
+        state.provoke_note = state.provoke_note or {}
+        if clock() - (state.provoke_note[mob_id] or -99) >= 15 then
+            state.provoke_note[mob_id] = clock()
+            h.log(('Provoke asked for %s (hitting %s): not my target, so I can\'t aim it'):format(mob.name or 'a mob', healer))
+        end
+        return false
+    end
+    state.provoked[mob_id] = clock()
+    windower.send_command(('input /ja "%s" %s'):format(ja.en, tgt))
+    state.busy_until = math.max(state.busy_until or 0, clock() + 1.5)
+    h.log(('Provoke: %s is hitting %s'):format(mob.name or 'a mob', healer))
+    return true
 end
 
 function share.init(settings, runtime_state, helpers)

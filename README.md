@@ -54,79 +54,25 @@ talk to each other and to the app only on your own PC (Windower's IPC and a loca
 
 ---
 
-## New in 1.5.0
+## Quick start (new players: about 15 minutes)
 
-- Menu mirror (off by default): NPC menus, trades and shop buys on one character are copied by the others
-  (`//vg mirror on`, or the app's Team tab for everyone).
-- Widescan: track a monster in widescan and every character knows where it is (`//vg scan`).
-- Geo bubble placement (off by default): party bubbles land a few yalms toward the mob or the leader
-  (`//vg set geo.shift 3`).
-- Vanguard Control: Simple view (the everyday tabs only) with a button for Full view.
+1. **Install.** Download Vanguard Control from github.com/Daviant123/Vanguard (the **VanguardControl** folder) and
+   start it. It finds your Windower folder (or asks you to pick it) and installs Vanguard for you; a yellow bar at
+   the top says if anything needs you. Click **Load it at game start** so you never have to type step 2 again.
+2. **Load.** Log in your characters. In one game window type `//lua load vanguard`. When that character shows up on
+   the left of Vanguard Control, the Team tab's **Load Vanguard on my other characters** button loads it in the
+   other windows (it needs Windower's Send addon there; otherwise type the same line in each window).
+3. **Pick the leader.** Click the character you play, then **Set up party** (Team tab). That character leads;
+   everyone else follows it and loads the recommended setup for their job. **Invite everyone** forms the party.
+4. **Follow.** The others follow the leader by themselves. Team tab > Movement: **Hold here**, **Come**,
+   **Camp here**, **Retreat**. Turn one character's following off in its Basics box (Team tab, Simple view).
+5. **Farm.** Click a character, then **Farm what's here** (Team tab) or the **Farming** tab: pick the mobs, then
+   **Start farming**. **Stop farming** ends the run.
+6. **Update.** Vanguard Control updates itself and the addon when it starts (and every hour). Without the app:
+   `//vg update` checks, `//vg update install` fetches the new files (never your settings), then `//lua r vanguard`.
 
-## New in 1.4.0 (ideas from the Maru-gun audit)
-
-- Scholar: the spell a stratagem is for (Accession, Perpetuance...) always comes right after it.
-- Measured waits: 2.8 s after a spell, 3.5 s after a Geo / Indi spell, 2.5 s after a weapon skill.
-- A refused weapon skill waits until you move or turn; "out of range" swings step a little closer.
-- Off until you switch them on: wake from Sleep with a Prime weapon (`//vg set heal.prime_wake auto`), the Geo bubble
-  on the tank's mob (`//vg set geo.enemy_of <name>`), a party call for songs (`//vg set songs.call party`).
-- Ranger Scavenge when out of ammo; a "no effect" -na waits 8 s; healers share raises.
-- `//vg why`: why the character is waiting. `//vg update` checks each file's checksum.
-
-## New in 1.3.0 (ideas from the CurePlease audit)
-
-Things that change what your characters do start **off** (or work as before), except the faster reaction timing,
-which is the point of this version (the lines marked "on"); each can be set back.
-
-| Feature | What it does | How to turn it on / set it | Default |
-|---|---|---|---|
-| Can't act, nothing sent | No spells / abilities / items while asleep, petrified, stunned, charmed or terrorized | always | on |
-| Abilities chain faster | After an ability the game confirms (or refuses), the next action waits only this long | `//vg set ja.settle 0.3` (1.5 = the old way) | 0.3 s |
-| Quicker reaction | An extra decision right when a member falls under the cure line or your own wait ends | `//vg set wake.on false` turns it off | on |
-| After-cast wait | Seconds after a spell before the next action; `//vg stats` shows the real gaps | `//vg set cast.tail 2`, `//vg set cast.log_gap true` | 3 (as before), log off |
-| Refused spell retried | A spell the game refuses before it starts ("You must wait longer"...) is tried again after 1 s | always | on |
-| Can't see a member | "Unable to see X": that member is skipped for 3 s, the others healed first, the other healers told | always | on |
-| Divine Caress | Only right before a -na spell | tick it on the Job tab (ability list) | off |
-| Afflatus stance | Solace or Misery, only that one kept up | `//vg set whm.afflatus misery` | solace |
-| Devotion choices | Only to one member; only while the party fights | `//vg set mana.devotion_to CharB`, `//vg set mana.devotion_engaged true` | anyone, always |
-| Indi while fighting | Geomancer's Indi only while the party fights | `//vg set geo.indi_engaged true` | off |
-| Sublimation and Refresh | Don't charge Sublimation while your Refresh is up (unless MP is low) | `//vg set mana.sub_skip_refresh true` | off |
-| Bigger priority cures | Priority members get a Cure for all the HP they miss | `//vg set heal.priority_cover 1.0` | 0.85 (as before) |
-| Fixed Curaga centre | Curaga on this member when it reaches enough hurt members | `//vg set heal.curaga_on CharA` | empty (off) |
-| Predictive healing | Members whose HP keeps falling are cured first, one Cure tier bigger at most | `//vg set heal.predict true` (`predict_lead`, `predict_cap`, `predict_window`) | off |
-| Hate spell | Once per new mob the leader fights, this spell on the mob (or on a member) | `//vg set assist.hate_spell Dia II`, `assist.hate_on <name>` | empty (off) |
-| Temporary items | Echo Drops, Holy Water... found in the Temporary Items bag too; temporary MP items under this MP % | `//vg set items.temp_mp 30` | 0 (off) |
-| Utsusemi tools | Utsusemi only with Shihei (Shikanofuda on a NIN main); told once when there are none | always | on |
-| "MP OK" alert | The leader is told when an alt's MP is clearly back after a low-MP alert | with the alerts (`//vg alerts on`) | with alerts |
-| Vanguard Control 2.1.0 | Four-colour HP bars, "MP lasts ~N min", a read-only Game chat tab, menus for all of the above | in the app | on |
-
-More detail is in CHANGELOG.md.
-
-## New in 1.2.0 (ideas from the Silmaril audit)
-
-Everything below that changes what your characters do starts **off**; turn on only what you want.
-
-| Feature | What it does | How to turn it on / set it | Default |
-|---|---|---|---|
-| Faster following | Walking and steering checked 10 times a second (spells and weapon skills still 4 times) | `//vg set follow.move_tick 0.1` | off (`0`, the old speed) |
-| Reactive skillchains | "When someone makes X on our mob, use my weapon skill after N s" (up to 4 rules per job) | `//vg scf add CharA\|Savage Blade\|Requiescat\|3`, `//vg scf on` | off |
-| Learned skillchain timing | Learns how long real skillchains take; keeps follow-up delays inside the window | learns while `scf on` (or `scf.tune_sc`) is on; `//vg set scf.tune_sc true` also uses it for the fixed steps | off |
-| Enfeebler mode | Keeps up to N mobs enfeebled, by mob id; leaves sleeping mobs alone | `//vg enfeebler on`, `//vg enfeebler count 2` | off, count 1 |
-| Seek | An idle melee alt takes the nearest mob the party fights | `//vg set assist.seek true` | off |
-| On engage | One ability / spell / command once on each new mob | `//vg set assist.on_engage Provoke` | empty |
-| Corsair Quick Draw | Light Shot after Dia, Dark Shot after Bio / Blind (needs the card or a Trump Card) | `//vg action quick_draw on` (or tick it on the Job tab); elements: `//vg set cor.quickdraw all` | off (elements light,dark) |
-| Ranger Hover Shot steps | A half-second side step after each ranged shot while Hover Shot is up | `//vg set rng.hover_step true` | off |
-| Party TP box | Every party member's TP and the mob's HP % | `//vg set hud.tp true` | off |
-| Burst window | Closes when another weapon skill lands without a skillchain | always | on |
-| Monster buffs for Dispel | Knows which buff a monster's TP move gives; no MP on Invincible / Perfect Dodge | always | on |
-| Server out of step | Sends /attack again if the server says you're not fighting | `//vg set assist.resync true` | off |
-| Team planner (Vanguard Control 2.0.0) | The app shares out who cures whom, who enfeebles which mob (Enfeebler mode) and who closes a reactive skillchain; each character decides by itself again within 3 s of the app closing | Team tab: "Team planner" box | off |
-
-More detail for each is in its own section below and in CHANGELOG.md. Vanguard Control 2.0.0 has a menu for each
-(the chat commands work too): Job tab - Movement speed, More fighting options (Seek, On each new mob, the
-out-of-step /attack), the Corsair's Quick Draw Shots and the Ranger's Hover Shot steps; the Skillchains tab - the
-reactive rules, tune_sc and the learned timing; Enfeebles tab - Enfeebler mode; Team tab - the party TP box and the
-buff the enemy gained.
+Vanguard Control opens in **Simple view** (the everyday options only); **Simple view · show all** at the right of the
+tabs switches to Full view, and the app remembers your choice. Settings in hidden tabs keep working.
 
 ## Setup (once)
 
@@ -596,7 +542,7 @@ Vanguard has its own GitHub page: github.com/Daviant123/Vanguard (the addon is i
 in **VanguardControl**). Friends who install it from there get told when there's a new version, and
 `//vg update install` fetches it (only Vanguard's own files, never settings), then `//lua r vanguard`.
 `//vg update` checks now, `//vg update off` stops the check when it loads.
-Vanguard Control 1.1.0+ updates itself the same way when it starts (and every 6 hours): it downloads the new panel
+Vanguard Control 1.1.0+ updates itself the same way when it starts (and every hour): it downloads the new panel
 and restarts. An empty `noupdate.txt` next to the exe turns that off.
 
 ## Commands (same as the panel)
@@ -678,3 +624,81 @@ Join with `and`. Optional `| seconds` cooldown (default 10), or `| once` for onc
 - The addon runs on a 0.25 s timer and only watches a few packet types, so it is light on FFXI.
 - The desktop app talks to the addons over UDP on 127.0.0.1 only. Nothing leaves the PC.
 - Test in easy content first.
+
+## Version history (what was new in each version)
+
+Newer changes are in CHANGELOG.md; the sections above also say which version added each feature.
+
+### New in 1.5.0
+
+- Menu mirror (off by default): NPC menus, trades and shop buys on one character are copied by the others
+  (`//vg mirror on`, or the app's Team tab for everyone).
+- Widescan: track a monster in widescan and every character knows where it is (`//vg scan`).
+- Geo bubble placement (off by default): party bubbles land a few yalms toward the mob or the leader
+  (`//vg set geo.shift 3`).
+- Vanguard Control: Simple view (the everyday tabs only) with a button for Full view.
+
+### New in 1.4.0 (ideas from the Maru-gun audit)
+
+- Scholar: the spell a stratagem is for (Accession, Perpetuance...) always comes right after it.
+- Measured waits: 2.8 s after a spell, 3.5 s after a Geo / Indi spell, 2.5 s after a weapon skill.
+- A refused weapon skill waits until you move or turn; "out of range" swings step a little closer.
+- Off until you switch them on: wake from Sleep with a Prime weapon (`//vg set heal.prime_wake auto`), the Geo bubble
+  on the tank's mob (`//vg set geo.enemy_of <name>`), a party call for songs (`//vg set songs.call party`).
+- Ranger Scavenge when out of ammo; a "no effect" -na waits 8 s; healers share raises.
+- `//vg why`: why the character is waiting. `//vg update` checks each file's checksum.
+
+### New in 1.3.0 (ideas from the CurePlease audit)
+
+Things that change what your characters do start **off** (or work as before), except the faster reaction timing,
+which is the point of this version (the lines marked "on"); each can be set back.
+
+| Feature | What it does | How to turn it on / set it | Default |
+|---|---|---|---|
+| Can't act, nothing sent | No spells / abilities / items while asleep, petrified, stunned, charmed or terrorized | always | on |
+| Abilities chain faster | After an ability the game confirms (or refuses), the next action waits only this long | `//vg set ja.settle 0.3` (1.5 = the old way) | 0.3 s |
+| Quicker reaction | An extra decision right when a member falls under the cure line or your own wait ends | `//vg set wake.on false` turns it off | on |
+| After-cast wait | Seconds after a spell before the next action; `//vg stats` shows the real gaps | `//vg set cast.tail 2`, `//vg set cast.log_gap true` | 3 (as before), log off |
+| Refused spell retried | A spell the game refuses before it starts ("You must wait longer"...) is tried again after 1 s | always | on |
+| Can't see a member | "Unable to see X": that member is skipped for 3 s, the others healed first, the other healers told | always | on |
+| Divine Caress | Only right before a -na spell | tick it on the Job tab (ability list) | off |
+| Afflatus stance | Solace or Misery, only that one kept up | `//vg set whm.afflatus misery` | solace |
+| Devotion choices | Only to one member; only while the party fights | `//vg set mana.devotion_to CharB`, `//vg set mana.devotion_engaged true` | anyone, always |
+| Indi while fighting | Geomancer's Indi only while the party fights | `//vg set geo.indi_engaged true` | off |
+| Sublimation and Refresh | Don't charge Sublimation while your Refresh is up (unless MP is low) | `//vg set mana.sub_skip_refresh true` | off |
+| Bigger priority cures | Priority members get a Cure for all the HP they miss | `//vg set heal.priority_cover 1.0` | 0.85 (as before) |
+| Fixed Curaga centre | Curaga on this member when it reaches enough hurt members | `//vg set heal.curaga_on CharA` | empty (off) |
+| Predictive healing | Members whose HP keeps falling are cured first, one Cure tier bigger at most | `//vg set heal.predict true` (`predict_lead`, `predict_cap`, `predict_window`) | off |
+| Hate spell | Once per new mob the leader fights, this spell on the mob (or on a member) | `//vg set assist.hate_spell Dia II`, `assist.hate_on <name>` | empty (off) |
+| Temporary items | Echo Drops, Holy Water... found in the Temporary Items bag too; temporary MP items under this MP % | `//vg set items.temp_mp 30` | 0 (off) |
+| Utsusemi tools | Utsusemi only with Shihei (Shikanofuda on a NIN main); told once when there are none | always | on |
+| "MP OK" alert | The leader is told when an alt's MP is clearly back after a low-MP alert | with the alerts (`//vg alerts on`) | with alerts |
+| Vanguard Control 2.1.0 | Four-colour HP bars, "MP lasts ~N min", a read-only Game chat tab, menus for all of the above | in the app | on |
+
+More detail is in CHANGELOG.md.
+
+### New in 1.2.0 (ideas from the Silmaril audit)
+
+Everything below that changes what your characters do starts **off**; turn on only what you want.
+
+| Feature | What it does | How to turn it on / set it | Default |
+|---|---|---|---|
+| Faster following | Walking and steering checked 10 times a second (spells and weapon skills still 4 times) | `//vg set follow.move_tick 0.1` | off (`0`, the old speed) |
+| Reactive skillchains | "When someone makes X on our mob, use my weapon skill after N s" (up to 4 rules per job) | `//vg scf add CharA\|Savage Blade\|Requiescat\|3`, `//vg scf on` | off |
+| Learned skillchain timing | Learns how long real skillchains take; keeps follow-up delays inside the window | learns while `scf on` (or `scf.tune_sc`) is on; `//vg set scf.tune_sc true` also uses it for the fixed steps | off |
+| Enfeebler mode | Keeps up to N mobs enfeebled, by mob id; leaves sleeping mobs alone | `//vg enfeebler on`, `//vg enfeebler count 2` | off, count 1 |
+| Seek | An idle melee alt takes the nearest mob the party fights | `//vg set assist.seek true` | off |
+| On engage | One ability / spell / command once on each new mob | `//vg set assist.on_engage Provoke` | empty |
+| Corsair Quick Draw | Light Shot after Dia, Dark Shot after Bio / Blind (needs the card or a Trump Card) | `//vg action quick_draw on` (or tick it on the Job tab); elements: `//vg set cor.quickdraw all` | off (elements light,dark) |
+| Ranger Hover Shot steps | A half-second side step after each ranged shot while Hover Shot is up | `//vg set rng.hover_step true` | off |
+| Party TP box | Every party member's TP and the mob's HP % | `//vg set hud.tp true` | off |
+| Burst window | Closes when another weapon skill lands without a skillchain | always | on |
+| Monster buffs for Dispel | Knows which buff a monster's TP move gives; no MP on Invincible / Perfect Dodge | always | on |
+| Server out of step | Sends /attack again if the server says you're not fighting | `//vg set assist.resync true` | off |
+| Team planner (Vanguard Control 2.0.0) | The app shares out who cures whom, who enfeebles which mob (Enfeebler mode) and who closes a reactive skillchain; each character decides by itself again within 3 s of the app closing | Team tab: "Team planner" box | off |
+
+More detail for each is in its own section below and in CHANGELOG.md. Vanguard Control 2.0.0 has a menu for each
+(the chat commands work too): Job tab - Movement speed, More fighting options (Seek, On each new mob, the
+out-of-step /attack), the Corsair's Quick Draw Shots and the Ranger's Hover Shot steps; the Skillchains tab - the
+reactive rules, tune_sc and the learned timing; Enfeebles tab - Enfeebler mode; Team tab - the party TP box and the
+buff the enemy gained.

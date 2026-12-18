@@ -64,12 +64,41 @@ local function role() return state.profile and state.profile.role or '' end
 ------------------------------------------------------------------------
 -- WHM / SCH: one -na for the whole party
 ------------------------------------------------------------------------
+-- Divine Seal / Accession for an AoE -na (fix 2026-12-13, his CharB log of the Schah wipe): one shared choice. After
+-- Divine Seal was used its buff wasn't on the list yet and ja_ready said no (recast), so Accession went too, for the
+-- same Silena. Now whichever goes first holds the other for SEAL_WAIT s. Divine Seal is also kept for an emergency
+-- Curaga while anyone is under mages.aoe_na_hpp % HP (default 60): no Divine Seal for a -na then, and a Divine Seal
+-- that is already up isn't spent on one. Members on a -na "no effect" hold (state.na_hold) aren't counted.
+local SEAL_WAIT = 6
+local function party_low(player, members)
+    local limit = tonumber(S.mages.aoe_na_hpp) or 60
+    if ((player.vitals or {}).hpp or 100) < limit then return true end
+    for _, m in ipairs(members) do
+        if m.hpp and m.hpp > 0 and m.hpp < limit then return true end
+    end
+    return false
+end
+
+local function na_held(spell_en, m)
+    local hold = state.na_hold and state.na_hold[spell_en .. '>' .. (m.name or ''):lower()]
+    return hold ~= nil and hold > clock()
+end
+
+-- Divine Seal is up and someone is under mages.aoe_na_hpp: it stays for the Curaga. No -na then (AoE or single:
+-- the next healing spell uses the seal up), and no Accession next to it. do_status asks this too.
+function mages.seal_reserved(player, members)
+    return has(player.buffs, 'Divine Seal') and party_low(player, members or {}) or false
+end
+
 -- status_ids: {buff id, spell, status name}; members: party members to look at.
 function mages.aoe_na(player, status_ids, members)
     if not S.mages.aoe_na then return false end
     local job = player.main_job
     local sch = job == 'SCH' or player.sub_job == 'SCH'
     if job ~= 'WHM' and not sch then return false end
+    local low = party_low(player, members)
+    -- (with the seal kept back, an Accession -na would spend it too: nothing here)
+    if low and has(player.buffs, 'Divine Seal') then return false end
     for _, entry in ipairs(status_ids) do
         -- (Erase only above 40 % MP: the mobs put those back at once, the MP is for cures - CharB 2026-11-21)
         local low_mp = ((player.vitals or {}).mpp or 100) < 40
@@ -77,7 +106,7 @@ function mages.aoe_na(player, status_ids, members)
             local who, count = nil, 0
             for _, m in ipairs(members) do
                 local bl = h.buffs_of(m, player)
-                if bl and m.hpp > 0 and util.has_buff(bl, entry[1]) then
+                if bl and m.hpp > 0 and util.has_buff(bl, entry[1]) and not na_held(entry[2], m) then
                     count = count + 1
                     who = who or m
                 end
@@ -87,14 +116,22 @@ function mages.aoe_na(player, status_ids, members)
                 local tgt = who.name == player.name and '<me>' or who.name
                 for _, ja_name in ipairs({ 'Divine Seal', 'Accession' }) do
                     if has(player.buffs, ja_name) then
-                        return h.cast(spell, tgt, ('%s on %d members (%s)'):format(entry[3], count, ja_name))
+                        if h.cast(spell, tgt, ('%s on %d members (%s)'):format(entry[3], count, ja_name)) then
+                            h.mark('aoe_na_seal')     -- (the party list lags the -na: no new seal right after it)
+                            return true
+                        end
+                        return false              -- (refused: nothing marked, the seal is still up for the next try)
                     end
                 end
-                -- WHM: Divine Seal; Scholar (main or sub) in Light Arts: Accession (WHM/SCH: either)
-                local ok = job == 'WHM' and ja_ready('Divine Seal', player)
-                    or (sch and (has(player.buffs, 'Light Arts') or has(player.buffs, 'Addendum: White'))
-                        and strat('Accession', player))
+                -- one of the two was just used and its buff isn't on the list yet: never the other one as well
+                if h.recently('aoe_na_seal', SEAL_WAIT) then return false end
+                -- WHM: Divine Seal (not while someone is low); Scholar (main or sub) in Light Arts: Accession
+                local ok = job == 'WHM' and not low and ja_ready('Divine Seal', player) or nil
+                if not ok and sch and (has(player.buffs, 'Light Arts') or has(player.buffs, 'Addendum: White')) then
+                    ok = strat('Accession', player)
+                end
                 if ok and not h.recently('ja:' .. ok.en .. ':<me>', 4) then
+                    h.mark('aoe_na_seal')
                     h.log(('%s: %d members have %s'):format(ok.en, count, entry[3]))
                     return h.use_ja(ok, '<me>')
                 end
@@ -238,6 +275,9 @@ local UNDEAD = { 'skeleton', 'ghoul', 'ghast', 'corse', 'wight', 'ghost', 'phant
 local NO_EFFECT = { [75] = true, [283] = true, [156] = true }
 local LANDED = { [236] = true, [237] = true, [2] = true, [252] = true, [270] = true }
 local RESISTED = { [85] = true, [284] = true, [653] = true, [654] = true, [655] = true, [656] = true }
+local IMMUNE = { [655] = true, [656] = true }          -- "completely resists": the mob can't be slept (2.8)
+-- (plain resists 85/284/653/654 are NOT immunity: NMs often resist a few times and still sleep, so only
+--  "no effect" and "completely resists" are shared as immune)
 
 local function undead(name)
     name = name:lower()
@@ -304,6 +344,7 @@ end
 
 -- Every action: our sleep results, and a slept mob waking up (it acts again).
 function mages.on_action(act, player, res)
+    mages.on_dispel_action(act, player, res)
     state.slept = state.slept or {}
     state.sleep_immune = state.sleep_immune or {}
     local first = act.targets and act.targets[1]
@@ -313,10 +354,13 @@ function mages.on_action(act, player, res)
         if spell and SLEEP_SET[spell.en] then
             for _, t in ipairs(act.targets) do
                 local msg = t.actions and t.actions[1] and t.actions[1].message
-                if NO_EFFECT[msg] then
+                if NO_EFFECT[msg] or IMMUNE[msg] then
+                    -- (2.8) immune: told to the others too, so nobody else keeps trying sleep on it
                     state.sleep_immune[t.id] = true
                     state.slept[t.id] = nil
-                    h.log(spell.en .. ' has no effect on that mob: not trying again')
+                    require('vg_share').sleep_immune(t.id)
+                    h.log(('%s %s on that mob: no more sleep on it (the others told)'):format(spell.en,
+                        NO_EFFECT[msg] and 'has no effect' or 'is completely resisted'))
                 elseif LANDED[msg] then
                     local secs = math.floor((spell.duration or 60) * 0.75)
                     state.slept[t.id] = clock() + secs
@@ -330,6 +374,157 @@ function mages.on_action(act, player, res)
     elseif state.slept[act.actor_id] and (act.category == 1 or act.category == 7 or act.category == 11) then
         state.slept[act.actor_id] = nil                    -- it woke up and attacks: sleep it again
     end
+    -- the healer under attack (Phase 2, 2.6): a monster's melee hit, TP move or spell on me is noted for vg_heal
+    -- (reading the game's action results only)
+    if (act.category == 1 or act.category == 11 or act.category == 4) and act.actor_id ~= player.id then
+        -- (2.6 review: an area TP move or spell aimed at the tank also lists me - "AOE 124 -> CharB" from Stygian Cyclone
+        -- in his 12-13 log - so for TP moves and spells only the main target counts; melee hits are always single)
+        local hit_me = false
+        local targets = act.targets or {}
+        if act.category == 1 then
+            for _, t in ipairs(targets) do if t.id == player.id then hit_me = true end end
+        else
+            hit_me = targets[1] ~= nil and targets[1].id == player.id
+        end
+        local mob = hit_me and windower.ffxi.get_mob_by_id(act.actor_id)
+        if mob and mob.spawn_type == 16 then require('vg_heal').on_hit(act.actor_id) end
+    end
+end
+
+------------------------------------------------------------------------
+-- Dispel until it's gone (Phase 2 item 2.8). A mob gaining a buff opens the dispel window (state.dispel_until, set
+-- in Vanguard.lua's action handler; decide.do_dispel casts). Our Dispel's result decides what's next:
+--   "effect disappears" (341-344)    landed: window closed, counted
+--   resisted (85, 284, 653-656)      tried again once the recast is back, up to DISPEL_TRIES in a row on that mob
+--   "no effect" (75, 156, 283)       nothing left on it to take off: window closed
+-- and the buff wearing off the mob by itself (204 / 206, mages.on_dispel_message) closes it too.
+-- Dispelga, Blank Gaze and Geist Wall count the same. Each landed / tried counts in the combat report (vg_stats).
+------------------------------------------------------------------------
+local DISPELS = { Dispel = true, Dispelga = true, ['Blank Gaze'] = true, ['Geist Wall'] = true }
+local DISPEL_LANDED = { [341] = true, [342] = true, [343] = true, [344] = true }
+local DISPEL_NOTHING = { [75] = true, [156] = true, [283] = true }
+mages.DISPEL_TRIES = 4
+
+local function dispel_rec(mob_id)
+    state.dispel_recs = state.dispel_recs or {}
+    local r = state.dispel_recs[mob_id]
+    if not r then r = { tries = 0, landed = 0, resisted = 0 } state.dispel_recs[mob_id] = r end
+    return r
+end
+mages.dispel_rec = dispel_rec
+
+-- may we (still) dispel this mob? false (and says so once) after DISPEL_TRIES resisted in a row
+function mages.dispel_allowed(mob_id, name)
+    local r = dispel_rec(mob_id)
+    -- (sent counts casts with no result too - interrupted: never more than twice the cap without one landing)
+    if r.resisted < mages.DISPEL_TRIES and (r.sent or 0) < 2 * mages.DISPEL_TRIES then return true end
+    if not r.gave_up then
+        r.gave_up = true
+        h.log(('Dispel: %d tries on %s without taking the buff off - giving up on that mob'):format(
+            math.max(r.resisted, r.sent or 0), name or 'the mob'))
+    end
+    return false
+end
+
+-- the mob gained a new dispellable buff (Vanguard.lua's action handler): a fresh start on that mob - the cap is per
+-- buff, not a ban for the whole fight (an NM that shrugged off Haste 4 times still gets Dispel on its Protect)
+function mages.dispel_new_buff(mob_id)
+    local r = (state.dispel_recs or {})[mob_id]
+    if r then r.resisted, r.gave_up, r.sent = 0, nil, 0 end
+end
+
+-- (called with each Dispel decide.do_dispel sends: the window stays open until the result comes)
+function mages.dispel_sent(mob_id, secs)
+    if mob_id then local r = dispel_rec(mob_id) r.sent = (r.sent or 0) + 1 end
+    state.dispel_until = clock() + (tonumber(secs) or 3) + 6
+end
+
+local function dispel_done(mob_id)
+    state.dispel_until = 0
+    if state.mob_buff and state.mob_buff.id == mob_id then state.mob_buff.gone = true end
+end
+
+-- someone else in the party took the buff off the mob we're watching: no need for our retry
+local function other_dispel(act, res)
+    local mb = state.mob_buff
+    if not mb or mb.gone then return end
+    local spell = res.spells[act.param]
+    if not spell or not DISPELS[spell.en] then return end
+    local ours = false
+    for _, m in ipairs(h.party_members()) do if m.mob and m.mob.id == act.actor_id then ours = true end end
+    if not ours then return end
+    for _, t in ipairs(act.targets or {}) do
+        local a1 = t.actions and t.actions[1]
+        if t.id == mb.id and a1 and DISPEL_LANDED[tonumber(a1.message)] then
+            if (state.dispel_until or 0) > clock() then
+                local who = windower.ffxi.get_mob_by_id(act.actor_id)
+                h.log(('%s took the buff off - no dispel needed'):format(who and who.name or 'A party member'))
+            end
+            local r = (state.dispel_recs or {})[mb.id]
+            if r then r.resisted, r.gave_up, r.sent = 0, nil, 0 end
+            dispel_done(mb.id)
+            return
+        end
+    end
+end
+
+function mages.on_dispel_action(act, player, res)
+    if act.category ~= 4 then return end
+    if act.actor_id ~= player.id then return other_dispel(act, res) end
+    local spell = res.spells[act.param]
+    if not spell or not DISPELS[spell.en] then return end
+    local stats = require('vg_stats')
+    stats.count('dispel_tried')
+    local landed, resisted, nothing, mob_id = false, false, false, nil
+    for _, t in ipairs(act.targets or {}) do
+        local a1 = t.actions and t.actions[1]
+        local msg = a1 and tonumber(a1.message)
+        mob_id = mob_id or t.id
+        if DISPEL_LANDED[msg] then
+            landed = true
+            local b = res.buffs[a1.param]
+            local mb = windower.ffxi.get_mob_by_id(t.id)
+            h.log(('%s took %s off %s'):format(spell.en, b and b.en or 'a buff', mb and mb.name or 'the mob'))
+        elseif RESISTED[msg] then resisted = true
+        elseif DISPEL_NOTHING[msg] then nothing = true end
+    end
+    if not mob_id then return end
+    local r = dispel_rec(mob_id)
+    r.tries = r.tries + 1
+    if landed then
+        stats.count('dispel_landed')
+        r.landed, r.resisted, r.gave_up, r.sent = r.landed + 1, 0, nil, 0
+        dispel_done(mob_id)
+    elseif resisted then
+        r.resisted = r.resisted + 1
+        if r.resisted < mages.DISPEL_TRIES then
+            state.dispel_until = clock() + 20                  -- (again once the recast is back: Dispel's is 10 s)
+            h.log(('%s resisted - trying again (%d of %d)'):format(spell.en, r.resisted, mages.DISPEL_TRIES))
+        else
+            mages.dispel_allowed(mob_id, (windower.ffxi.get_mob_by_id(mob_id) or {}).name)
+            state.dispel_until = 0
+        end
+    elseif nothing then
+        r.resisted, r.gave_up, r.sent = 0, nil, 0
+        h.log(spell.en .. ': nothing left on the mob to take off')
+        dispel_done(mob_id)
+    end
+end
+
+-- 'action message': the mob's buff wore off by itself (204 "is no longer", 206 "effect wears off"): no dispel needed
+function mages.on_dispel_message(target_id, message_id, p1, res)
+    if message_id ~= 204 and message_id ~= 206 then return end
+    local mb = state.mob_buff
+    if not mb or mb.id ~= target_id or mb.gone then return end
+    local b = res and res.buffs[tonumber(p1) or -1]
+    if b and mb.name ~= 'a buff' and b.en:lower() ~= tostring(mb.name):lower() then return end
+    mb.gone = true
+    if (state.dispel_until or 0) > clock() then
+        state.dispel_until = 0
+        h.log(('%s wore off by itself - no dispel needed'):format(b and b.en or mb.name))
+    end
+    local r = (state.dispel_recs or {})[target_id]
+    if r then r.resisted, r.gave_up, r.sent = 0, nil, 0 end
 end
 
 ------------------------------------------------------------------------
@@ -452,7 +647,7 @@ function mages.enfeebler(player)
             local spell = util.spell(name)
             local sleep = spell and SLEEP_SET[spell.en]
             -- (no sleeping as a pull, nor the mob we fight; mages.crowd owns the sleeping of extra mobs when it's on)
-            local skip = not spell or (sleep and (c.pull or c.bt or S.mages.sleep))
+            local skip = not spell or (sleep and (c.pull or c.bt or S.mages.sleep or (state.sleep_immune or {})[mob.id]))
             if not skip then
                 local r = rec[spell.en] or { tries = 0, landed = false }
                 rec[spell.en] = r

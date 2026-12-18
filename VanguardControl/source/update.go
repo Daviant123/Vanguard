@@ -3,15 +3,19 @@
 // A few seconds after it starts (and every hour) the panel reads VanguardControl/version.txt on
 // github.com/Daviant123/Vanguard. When that is newer than panelVersion it downloads the new
 // "Vanguard Control.exe", swaps it in (Windows lets a running exe be renamed, not overwritten) and
-// restarts itself; the open window carries on with the new version. A file named "noupdate.txt" next
+// restarts itself; the open window carries on with the new version. The download must match the SHA-256 in
+// VanguardControl/checksums.txt on the same page (2.9), or nothing is replaced. A file named "noupdate.txt" next
 // to the exe turns this off. Only this exe is replaced; the addon updates itself with //vg update.
 package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,7 +24,7 @@ import (
 	"time"
 )
 
-var panelVersion = "2.4.3" // set by -X for tests; the published version
+var panelVersion = "2.6.3" // set by -X for tests; the published version
 
 // how often the panel looks for a newer version (was 6 hours: his open window stayed several versions behind)
 var updateEvery = time.Hour
@@ -91,17 +95,60 @@ func installUpdate(version string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	data, err := fetch(updateBase+updateAsset, 64<<20) // ("Vanguard Control.exe", or the Linux program)
+	data, err := downloadUpdate()
 	if err != nil {
 		return "", err
-	}
-	if len(data) < 1<<20 || !bytes.HasPrefix(data, []byte(programMagic)) {
-		return "", fmt.Errorf("the download doesn't look like a program (%d bytes)", len(data))
 	}
 	if err := swapIn(exe, data); err != nil {
 		return "", err
 	}
 	return exe, nil
+}
+
+// downloadUpdate fetches the new program and checks it before anything is replaced: it must look like a program
+// and its SHA-256 must match the one published beside it in checksums.txt (Phase 2 item 2.9; written by
+// tools/publish_vanguard.py). No checksum, or a different one (a broken or swapped download): no update.
+func downloadUpdate() ([]byte, error) {
+	want, err := publishedHash(updateAsset)
+	if err != nil {
+		return nil, err
+	}
+	data, err := fetch(updateBase+updateAsset, 64<<20) // ("Vanguard Control.exe", or the Linux program)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) < 1<<20 || !bytes.HasPrefix(data, []byte(programMagic)) {
+		return nil, fmt.Errorf("the download doesn't look like a program (%d bytes)", len(data))
+	}
+	sum := sha256.Sum256(data)
+	if got := hex.EncodeToString(sum[:]); got != want {
+		return nil, fmt.Errorf("the download doesn't match its published checksum (got %.12s..., expected %.12s...)", got, want)
+	}
+	return data, nil
+}
+
+// publishedHash reads checksums.txt ("<sha256>  <file name>" lines, like sha256sum) and returns the one for asset.
+func publishedHash(asset string) (string, error) {
+	name, err := url.PathUnescape(asset)
+	if err != nil {
+		name = asset
+	}
+	body, err := fetch(updateBase+"checksums.txt", 16<<10)
+	if err != nil {
+		return "", fmt.Errorf("couldn't read the update's checksum (%v)", err)
+	}
+	for _, line := range strings.Split(string(body), "\n") {
+		f := strings.SplitN(strings.TrimSpace(line), " ", 2)
+		if len(f) != 2 {
+			continue
+		}
+		if strings.TrimLeft(strings.TrimSpace(f[1]), "*") == name && len(f[0]) == 64 {
+			if _, err := hex.DecodeString(f[0]); err == nil {
+				return strings.ToLower(f[0]), nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no checksum published for %s", name)
 }
 
 // swapIn puts the new exe in place of the running one: the running one is renamed out of the way (Windows lets a

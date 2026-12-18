@@ -31,6 +31,7 @@ local util = require('vg_util')
 local function BL() return require('vg_blist') end      -- the battle lists (EasyFarm), loaded when first used
 local res = require('resources')
 local items = require('vg_items')
+local nav = require('vg_nav')            -- the zone's map: walking distance to a mob (Phase 2 2.3)
 
 local farm = {}
 local S, state, h
@@ -71,11 +72,7 @@ end
 
 local function route()
     if state.route then return state.route end
-    local pts = {}
-    for _, p in ipairs(util.split(S.farm.route, ';')) do
-        local x, y, z = p:match('^(%-?[%d%.]+):(%-?[%d%.]+):(%-?[%d%.]+)$')
-        if x then pts[#pts + 1] = { x = tonumber(x), y = tonumber(y), z = tonumber(z) } end
-    end
+    local pts = util.route_points(S, h and h.log)
     state.route = pts
     return pts
 end
@@ -183,6 +180,7 @@ end
 
 function farm.skip(id, secs, why)
     state.farm_bl = state.farm_bl or {}
+    if id and state.farm_tries then state.farm_tries[id] = nil end   -- (Phase 1.3) back after the skip: 3 fresh tries
     if not id or blacklisted(id) then return end
     state.farm_bl[id] = now() + (secs or 90)
     state.farm_skipped = (state.farm_skipped or 0) + 1
@@ -309,8 +307,17 @@ local function best_target(me)
             if verdict or why == 'theirs' then seen = seen + 1 end
             if why == 'theirs' then theirs = theirs + 1 end
         end
+        -- Phase 2 2.3: with a map of the zone, the walking distance counts, not the straight line; a mob with no way
+        -- to it on the map, or one whose way round is more than twice the straight line (behind a cliff, across a
+        -- wall), is left alone (said once). Not a mob on us or the party: that one comes to us.
+        local walk
+        if verdict == 'target' and me and not (mob.claim_id and mob.claim_id ~= 0 and ids[mob.claim_id]) then
+            -- (the mob it is already going for is never counted as twice its straight line for want of a look)
+            local ok, len = nav.reachable(me, mob, state.farm_go and state.farm_go.id == mob.id)
+            if not ok then verdict = nil else walk = len end
+        end
         if verdict then
-            local score = util.dist(mob) * farm.pay_factor(mob.name) - (verdict == 'aggro' and 1000 or 0)
+            local score = (walk or util.dist(mob)) * farm.pay_factor(mob.name) - (verdict == 'aggro' and 1000 or 0)
             -- protect the party (upgrade 10): a mob hitting another party member (the healer) comes before one on us
             if verdict == 'aggro' and mob.target_index and mob.target_index ~= 0 and farm.on_party_member(mob.target_index) then
                 score = score - 1000
@@ -345,7 +352,14 @@ local function progress(mob)
     if d < go.best - 1 or d <= 5 then go.best, go.best_t = math.min(d, go.best), now() end
     -- (DO NOT MOVE: it isn't trying to get closer - never "can't get any closer"; a bat right in front of his bard
     -- was skipped that way, 2026-10-19)
-    if now() - go.best_t > 8 and not S.farm.stay then farm.skip(mob.id, 120, "can't get any closer") return nil end
+    -- (1.7.1: going around something in the way gets more time - 30 s (1.7.4; was 20) instead of 8 without getting a yalm closer; a long
+    -- wall it only slides along still gives up then)
+    if h.detouring and h.detouring() then go.detoured = true end
+    if now() - go.best_t > (go.detoured and 30 or 8) and not S.farm.stay then
+        farm.skip(mob.id, 120, "can't get any closer")
+        if package.loaded.vg_safety then package.loaded.vg_safety.reset_detour() end
+        return nil
+    end
     return go, d
 end
 
@@ -361,6 +375,18 @@ local function walk_to(me, mob, d)
     status(('walking to %s (%d yalms)'):format(mob.name, math.floor(d + 0.5)))
 end
 
+-- (Phase 1.3, 2026-12-13) /targetbnpc and /attack tries per mob, kept while it switches between mobs (state.farm_go
+-- starts over with every switch, so a pair of mobs could be retargeted for ever). Cleared as soon as we are engaged
+-- (on anything) or the mob is the party's, and by farm.skip (a mob back after its skip gets 3 fresh tries).
+local MAX_TRIES = 3
+local function tries_of(id)
+    state.farm_tries = state.farm_tries or {}
+    local r = state.farm_tries[id]
+    if not r then r = { target = 0, attack = 0 } state.farm_tries[id] = r end
+    return r
+end
+farm.tries_of = tries_of
+
 local function engage(me, mob)
     local _, ids = party()
     local t = windower.ffxi.get_mob_by_target('t')
@@ -369,6 +395,10 @@ local function engage(me, mob)
     -- on itself instead of the one hitting the healer)
     local tv = t and farm.judge(t, me, ids, center_of(me))
     local chosen_v = farm.judge(mob, me, ids, center_of(me))
+    -- Phase 2 2.3: /targetbnpc picked one the map says can't be walked to (or only the long way round): not "as good"
+    if tv == 'target' and t.id ~= mob.id and not (t.claim_id and t.claim_id ~= 0 and ids[t.claim_id]) and not nav.reachable(me, t) then
+        tv = nil
+    end
     local tries = (state.farm_go and state.farm_go.id == mob.id) and state.farm_go.tries or 0
     if tv and t.id ~= mob.id and tries < 4 and (chosen_v == 'aggro' and tv ~= 'aggro' or
         (mob.target_index and farm.on_party_member(mob.target_index) and not (t.target_index and farm.on_party_member(t.target_index))) or
@@ -401,6 +431,7 @@ local function engage(me, mob)
         -- one we pulled and already hurt is ours to finish, not a pull that "didn't take" (his log 2026-10-21: an Eschan
         -- Sorcerer at 7 % was skipped for "the pull didn't take (3 tries)" while CharA waited for TP next to it)
         if not mine and state.farm_pulled[t.id] and (t.hpp or 100) < 100 and (t.claim_id or 0) == 0 then mine = true end
+        if mine and state.farm_tries then state.farm_tries[t.id] = nil end      -- ours now: its tries start over
         -- a pull that didn't take (still recasting, out of MP, out of sight...) is tried again after 6 s, up to 3 times -
         -- it used to count as pulled at once, the mob never came and was skipped 25 s later (his "vanguard consistently
         -- does not pull using glutinous dart", 2026-10-19)
@@ -461,10 +492,15 @@ local function engage(me, mob)
         -- too far to engage: walk first (the old code sent /attack from 35 yalms every 3 s and never moved)
         if d > ATTACK_RANGE then walk_to(me, t, d) return false end
         if h.recently('farm:attack', 4) then return false end
-        if go.attacks >= 3 then farm.skip(t.id, 120, "it won't engage") return false end
+        local tr = tries_of(t.id)
+        if go.attacks >= 3 or tr.attack >= MAX_TRIES then
+            farm.skip(t.id, 120, "it won't engage")
+            return false
+        end
         -- an /attack that didn't take: get right next to it before the next try
         if go.attacks >= 1 and d > 5 then walk_to(me, t, d) return false end
         go.attacks = go.attacks + 1
+        tr.attack = tr.attack + 1
         h.mark('farm:attack')
         h.stop_running()
         h.face(me, t)
@@ -482,8 +518,16 @@ local function engage(me, mob)
         return false
     end
     if h.recently('farm:target', 2.5) then return false end
+    -- (Phase 1.3) 3 /targetbnpc for this mob that never got it engaged: leave it (a mob it can't target - behind
+    -- another one, out of sight - was retargeted every 2.5 s for ever)
+    local tr = tries_of(mob.id)
+    if tr.target >= MAX_TRIES then
+        farm.skip(mob.id, 120, ("couldn't target it (%d tries)"):format(tr.target))
+        return false
+    end
     h.mark('farm:target')
     go.tries = go.tries + 1
+    tr.target = tr.target + 1
     h.stop_running()
     h.face(me, mob)
     windower.send_command('input /targetbnpc')
@@ -627,14 +671,27 @@ function farm.on_message(actor_id, target_id, message_id)
     if not S.modules.farm or not GIVE_UP[message_id] then return end
     local p = windower.ffxi.get_player()
     if not p or actor_id ~= p.id then return end
-    local t = windower.ffxi.get_mob_by_target('t')
-    local id = (t and t.id) or (state.farm_go and state.farm_go.id) or target_id
+    -- (Phase 1.2, 2026-12-13) counted against the mob the message is about - not whatever <t> is: a "too far away"
+    -- for a cure on a party member counted against <t> (or herself), and CharC "skipped" herself 95 times.
+    -- Only a real monster (spawn type 16, not a player / trust / party or alliance member) counts.
+    local m = target_id and windower.ffxi.get_mob_by_id(target_id)
+    if not m or not m.id or not m.is_npc or m.spawn_type ~= 16 or m.id == p.id then return end
+    local _, ids = party()
+    if ids[m.id] then return end
+    -- nor a party / alliance member's pet (automaton, wyvern, luopan, avatar...: spawn type 16 too)
+    local pt = windower.ffxi.get_party() or {}
+    for _, k in ipairs(util.ALLIANCE_KEYS) do
+        local o = pt[k] and pt[k].mob
+        if o and o.pet_index and o.pet_index == m.index then return end
+    end
+    local id = m.id
     state.farm_fails = state.farm_fails or {}
     state.farm_fails[id] = (state.farm_fails[id] or 0) + 1
     if state.farm_fails[id] >= 3 or message_id == 12 then
         state.farm_fails[id] = nil
         farm.skip(id, message_id == 12 and 180 or 120, GIVE_UP[message_id])
-        if p.status == 1 then windower.send_command('input /attackoff') end
+        local t = windower.ffxi.get_mob_by_target('t')
+        if p.status == 1 and (not t or t.id == id) then windower.send_command('input /attackoff') end
     end
 end
 
@@ -649,6 +706,8 @@ local function points() local st = require('vg_stats').get() or {} return st.exp
 function farm.fight_tick(player)
     if not S.modules.farm then return end
     local t = windower.ffxi.get_mob_by_target('t')
+    -- engaged on something: the retarget / engage tries of every mob start over (Phase 1.3)
+    if player.status == 1 and t and state.farm_tries and next(state.farm_tries) then state.farm_tries = {} end
     if player.status == 1 and t and state.farm_fight ~= t.id then
         local xp, cp = points()
         state.farm_fight = t.id
@@ -1093,7 +1152,8 @@ function farm.start(player, me)
     state.farm_run = { t = now(), kills0 = kills_now(), zone0 = res.zones[zone()] and res.zones[zone()].en or nil, xp0 = xp, cp0 = cp, lv0 = player and tonumber(player.main_job_level) or nil,
                        trials0 = okt and tr.counts and tr.counts() or nil }
     state.farm_inv, state.farm_inv_t, state.farm_loot = inv_counts(), now(), {}
-    state.farm_bl, state.farm_skipped, state.farm_go, state.farm_fails = {}, 0, nil, {}
+    state.farm_bl, state.farm_skipped, state.farm_go, state.farm_fails, state.farm_tries = {}, 0, nil, {}, {}
+    state.wp_route = nil                     -- (a new run: the route starts from its nearest point again)
     if me and (S.farm.area ~= 'route') and not farm.camp() then farm.set_camp(me) end
     farm.treasure(true)
 end
@@ -1279,7 +1339,7 @@ function farm.rezone_due()
     local rz = state.farm_rezone
     if not rz or not rz.at or now() < rz.at then return false end
     state.farm_rezone = nil
-    if not S.farm.rezone or S.pause_on_zone or S.modules.farm or zone() ~= rz.zone then return false end
+    if (not rz.force and (not S.farm.rezone or S.pause_on_zone)) or S.modules.farm or zone() ~= rz.zone then return false end
     h.log('Back in the zone: farming carries on')
     return true
 end
@@ -1363,20 +1423,140 @@ function farm.tick(player)
     end
     local pts = route()
     if #pts == 0 then status(('waiting for mobs within %d yalms'):format(farm.range()) .. pop_text()) return false end
-    if state.wp > #pts or state.wp < 1 then state.wp = 1 end
-    local wp = pts[state.wp]
-    if dist2(me, wp) < 2 then
-        if S.farm.loop then state.wp = state.wp % #pts + 1
-        else
-            if state.wp + state.wp_dir > #pts or state.wp + state.wp_dir < 1 then state.wp_dir = -state.wp_dir end
-            state.wp = state.wp + state.wp_dir
-        end
-        wp = pts[state.wp]
-    end
-    status(('walking the route, looking for mobs (point %d of %d)'):format(state.wp, #pts))
-    h.run_toward(me, wp)
-    state.route_moving = true
+    farm.walk_route(player, me)
     return false
+end
+
+------------------------------------------------------------------------
+-- walking the route (1.7.2, his report 2026-12-11: "the routes in farming seem to overlap between characters. also when
+-- running the route the character need to be able to go around objects. the routes also seem like the character runs in
+-- short bursts instead of a fluent run like a normal character would")
+--   fluent   farm.steer keeps it walking the route during the 1.5-3 s wait after an ability / spell (busy), which used
+--            to stop the run each time; only casting itself stands still
+--   apart    each farmer on the same route says where it is (vg_froute, every 2 s); one catching up with another going
+--            the same way (within 15 yalms, behind it) turns round and walks the route the other way, so two
+--            characters on one route spread out instead of running it together
+--   start    from the nearest point of the route, not always point 1
+--   objects  the stuck detour (vg_safety) works on the route too; a point it can't get a yalm closer to in 12 s is
+--            skipped
+------------------------------------------------------------------------
+local ROUTE_SPACE, ROUTE_TURN_GAP, POINT_GIVE_UP = 15, 10, 12
+
+local function route_key()
+    local str, n = S.farm.route or '', 0
+    for i = 1, #str do n = (n * 31 + str:byte(i)) % 1000003 end
+    return ('%d-%d'):format(#str, n)
+end
+
+local function next_wp(pts)
+    local n = #pts
+    if n < 2 then return 1 end
+    if S.farm.loop then return (state.wp - 1 + state.wp_dir) % n + 1 end
+    if state.wp + state.wp_dir > n or state.wp + state.wp_dir < 1 then state.wp_dir = -state.wp_dir end
+    return state.wp + state.wp_dir
+end
+
+local function set_wp(i, me, pts)
+    state.wp = i
+    state.wp_go = { i = i, best = dist2(me, pts[i]), t = now() }       -- (detoured: 30 s, not 12)
+end
+
+-- the other farmers on this route, in this zone, heard from in the last 6 s
+local function route_others(player)
+    local out, key = {}, route_key()
+    for name, o in pairs(state.route_others or {}) do
+        if name ~= player.name and o.key == key and o.zone == zone() and now() - o.t < 6 then out[#out + 1] = o end
+    end
+    return out
+end
+
+function farm.on_route_ipc(from, key, wp, dir, x, y, z)
+    state.route_others = state.route_others or {}
+    state.route_others[from] = { name = from, key = key, wp = tonumber(wp), dir = tonumber(dir), x = tonumber(x),
+        y = tonumber(y), zone = tonumber(z), t = now() }
+end
+
+local function share_route(player, me)
+    if h.recently('farm:froute', 2) then return end
+    h.mark('farm:froute')
+    if windower.send_ipc_message then
+        windower.send_ipc_message(('vg_froute %s %s %d %d %.1f %.1f %d'):format(player.name, route_key(), state.wp,
+            state.wp_dir or 1, me.x, me.y, zone()))
+    end
+end
+
+-- catching up with another farmer going the same way: turn round
+local function keep_apart(player, me, pts)
+    if h.recently('farm:routeturn', ROUTE_TURN_GAP) then return end
+    local wp = pts[state.wp]
+    for _, o in ipairs(route_others(player)) do
+        local gap = math.sqrt((o.x - me.x) ^ 2 + (o.y - me.y) ^ 2)
+        if gap < ROUTE_SPACE and o.dir == state.wp_dir then
+            local mine, theirs = dist2(me, wp), math.sqrt((o.x - wp.x) ^ 2 + (o.y - wp.y) ^ 2)
+            -- behind it (further from where we're both going; a tie: the name later in the alphabet gives way)
+            if mine > theirs + 0.5 or (math.abs(mine - theirs) <= 0.5 and player.name > o.name) then
+                h.mark('farm:routeturn')
+                state.wp_dir = -(state.wp_dir or 1)
+                set_wp(next_wp(pts), me, pts)
+                h.log(('Route: %s is just ahead on it - walking it the other way'):format(o.name))
+                return
+            end
+        end
+    end
+end
+
+function farm.walk_route(player, me)
+    local pts = route()
+    if #pts == 0 then return false end
+    state.wp_dir = state.wp_dir or 1
+    -- a new walk of this route: start from the nearest point
+    if state.wp_route ~= route_key() then
+        state.wp_route = route_key()
+        local best, bi = math.huge, 1
+        for i, p in ipairs(pts) do local d = dist2(me, p) if d < best then best, bi = d, i end end
+        set_wp(bi, me, pts)
+    end
+    if state.wp > #pts or state.wp < 1 then set_wp(1, me, pts) end
+    if not state.wp_go or state.wp_go.i ~= state.wp then set_wp(state.wp, me, pts) end
+    -- (1.7.7) a point right by a known zone exit counts as reached: walking to it would run into the next zone
+    local zlx = package.loaded.vg_zonelines
+    if dist2(me, pts[state.wp]) < 2.5 or (#pts > 1 and zlx and zlx.near_exit(pts[state.wp].x, pts[state.wp].y)) then set_wp(next_wp(pts), me, pts) end
+    -- (1.7.5) already past this point (gone round something next to it): beyond it toward the one after - on, not
+    -- back to it (it turned back to it and ran into the same rock again)
+    do
+        -- (only along the route: not at its end, where the next point is the one behind - a back-and-forth route turns)
+        local ni = S.farm.loop and ((state.wp - 1 + state.wp_dir) % #pts + 1) or (state.wp + state.wp_dir)
+        local nx = pts[ni]
+        local w = pts[state.wp]
+        -- beyond it along the way to the next one (past the line across the route at this point)
+        -- (and near it, 10 yalms: from the far side of a turn, "beyond" along the next leg isn't past it)
+        local round = state.path_done_t and os.clock() - state.path_done_t < 3     -- (just went the learned way round)
+        if round and ni ~= state.wp and nx and dist2(me, w) < 10 and (me.x - w.x) * (nx.x - w.x) + (me.y - w.y) * (nx.y - w.y) > 0 then set_wp(ni, me, pts) end
+    end
+    -- can't get to this point (a wall, a rock the detour can't get round): on to the next one
+    local d, go = dist2(me, pts[state.wp]), state.wp_go
+    if d < go.best - 1 then go.best, go.t = d, now() end
+    if h.detouring and h.detouring() then go.detoured = true end
+    if now() - go.t > (go.detoured and 30 or POINT_GIVE_UP) and #pts > 1 then
+        h.log(('Route: can\'t get to point %d - on to the next one'):format(state.wp))
+        set_wp(next_wp(pts), me, pts)
+        if package.loaded.vg_safety then package.loaded.vg_safety.reset_detour() end
+    end
+    keep_apart(player, me, pts)
+    share_route(player, me)
+    status(('walking the route, looking for mobs (point %d of %d)'):format(state.wp, #pts))
+    h.run_toward(me, pts[state.wp])
+    state.route_moving = true
+    return true
+end
+
+-- During the short wait after an ability / spell (busy): keep walking the route instead of stopping (not while casting)
+function farm.steer(player)
+    if not S.modules.farm or not S.enabled or not state.route_moving or not use_route() then return false end
+    if player.status ~= 0 or state.resting then return false end
+    local me = windower.ffxi.get_mob_by_target('me')
+    if not me then return false end
+    return farm.walk_route(player, me)
 end
 
 ------------------------------------------------------------------------
@@ -1506,7 +1686,7 @@ function farm.load_spot(key)
             else S.farm[f] = val end
         end
     end
-    state.route, state.wp = nil, 1
+    state.route, state.wp, state.wp_route = nil, 1, nil
     h.log('Farm spot loaded: ' .. tostring(name))
     return true
 end

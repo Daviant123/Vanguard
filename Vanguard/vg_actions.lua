@@ -25,6 +25,73 @@ local function ability_set()
     return set
 end
 
+------------------------------------------------------------------------
+-- Beastmaster: Ready moves by number, and the jug to call (2026-12-17)
+------------------------------------------------------------------------
+-- The Ready moves of the pet that's out, in the game's own order (by id): { res entry, ... }
+local function pet_moves()
+    local out = {}
+    local ab = windower.ffxi.get_abilities()
+    for _, id in pairs(ab and ab.job_abilities or {}) do
+        local ja = require('resources').job_abilities[id]
+        if ja and ja.type == 'Monster' then out[#out + 1] = ja end
+    end
+    table.sort(out, function(a, b) return a.id < b.id end)
+    return out
+end
+engine.pet_moves = pet_moves
+
+-- Ready charges up now (3 at most). One charge comes back every <charge> seconds: 30 at first, less with merits / job
+-- points / gear, learned from the longest Ready timer seen (all 3 charges spent = 3 x charge).
+local charge = { secs = 30, max_seen = 0 }
+local function ready_charges()
+    local r = (windower.ffxi.get_ability_recasts() or {})[102] or 0
+    if r > charge.max_seen then
+        charge.max_seen = r
+        if r > 30 then charge.secs = math.max(10, math.min(30, r / 3)) end
+    end
+    return math.max(0, math.floor((3 * charge.secs - r) / charge.secs + 0.001))
+end
+engine.ready_charges = ready_charges
+
+-- The jug item names this character has (inventory and wardrobes - /equip takes them from there), sorted.
+local JUG_BAGS = { 0, 8, 10, 11, 12, 13, 14, 15, 16 }
+function engine.jugs()
+    local items, seen, out = require('vg_items'), {}, {}   -- (never resources.items: 5 MB, out of memory)
+    for _, b in ipairs(JUG_BAGS) do
+        for _, it in ipairs(windower.ffxi.get_items(b) or {}) do
+            local r = type(it) == 'table' and it.id and it.id > 0 and items.get(it.id)
+            if r and r.enl and r.enl:lower():find('^jugs? of') and not seen[r.en] then seen[r.en] = true out[#out + 1] = r.en end
+        end
+    end
+    table.sort(out)
+    return out
+end
+
+-- Before Call Beast / Bestial Loyalty: put the picked jug in the ammo slot. 'sent' = equipping now (the call waits
+-- a moment), nil = go ahead (the jug is on, none is picked, or none is left: then the one equipped is used).
+local jug_told = {}
+local function jug_ready(ctx)
+    local want = ctx.settings.bst and ctx.settings.bst.jug or ''
+    if want == '' then return nil end
+    local eq = windower.ffxi.get_items('equipment') or {}
+    local cur = eq.ammo and eq.ammo > 0 and windower.ffxi.get_items(eq.ammo_bag or 0, eq.ammo)
+    local r = cur and cur.id and require('vg_items').get(cur.id)
+    if r and r.en:lower() == want:lower() then return nil end
+    for _, n in ipairs(engine.jugs()) do
+        if n:lower() == want:lower() then
+            windower.send_command(('input /equip ammo "%s"'):format(n))
+            ctx.state.busy_until = now() + 1.5
+            return 'sent'
+        end
+    end
+    if not jug_told[want] then
+        jug_told[want] = true
+        ctx.log(('No %s left: calling with the jug equipped'):format(want))
+    end
+    return nil
+end
+
 local function best_nuke(element, player, ready_only)
     for _, suffix in ipairs(nuke_tiers) do
         local spell = util.spell(element .. suffix)
@@ -232,6 +299,8 @@ function engine.available(action, player, ja_set)
         return false
     elseif action.kind == 'ra' then
         return true
+    elseif action.kind == 'ready' then                 -- (a Beastmaster with Ready / Sic)
+        return player.main_job == 'BST' and (ja_set[251] or ja_set[72]) == true
     end
     return false
 end
@@ -297,7 +366,13 @@ function engine.list(profile, player)
             end
             limits[#limits + 1] = { k = 'cooldown', v = e.cooldown or 5, d = a.cooldown or 5 }
             limits[#limits + 1] = { k = 'when', v = e.when, d = a.when }
-            local row = { id = a.id, label = a.label, group = a.group, on = engine.enabled(a, profile), limits = limits, custom = a.custom or nil }
+            local label = a.label
+            if a.kind == 'ready' then                 -- "Pet move 1: Foot Kick (1 charge)" while a pet is out
+                local mv = pet_moves()[a.name]
+                label = mv and ('%s: %s (%d charge%s)'):format(a.label, mv.en, mv.mp_cost or 1, (mv.mp_cost or 1) == 1 and '' or 's')
+                    or (a.label .. (#pet_moves() > 0 and ': this pet has no such move' or ' (call a pet to see its moves)'))
+            end
+            local row = { id = a.id, label = label, group = a.group, on = engine.enabled(a, profile), limits = limits, custom = a.custom or nil }
             row.owned = engine.owner and engine.owner(a) or nil      -- "handled by the Buffs tab / EasyFarm's ... list"
 
             if a.kind ~= 'roll' then              -- "use these first": the app's First: chips
@@ -410,6 +485,8 @@ local function conditions_ok(a, ctx)
     if w == 'combat' and not ctx.party_engaged(p) then return false end
     if w == 'idle' and (p.status ~= 0 or ctx.party_engaged(p)) then return false end
     if a.hpp_below and v.hpp >= a.hpp_below then return false end
+    -- (2.5: MP tools such as Convert wait out an emergency - vg_heal.panic, when the heal module is loaded)
+    if a.no_panic and package.loaded.vg_heal and package.loaded.vg_heal.panic() then return false end
     if a.hpp_above and v.hpp <= a.hpp_above then return false end      -- (Berserk and the like: not while hurt)
     if a.need_buff and not util.has_buff(p.buffs, util.buff_id(a.need_buff)) then return false end   -- Cooldown: Overload
     if a.need_rune then                                                -- Vallation / Valiance / Pflug work off the runes up
@@ -499,6 +576,7 @@ local function try(a, ctx, ja_set)
         -- Crooked Cards right before the chosen roll (AutoCOR's option): a stronger roll
         if a.kind == 'roll' and ctx.crooked and ctx.crooked(a.name, p) then return true end
         if a.kind == 'ja' then local pre = prep(a, ctx, ja_set) if pre then return pre == 'sent' end end
+        if a.jug and jug_ready(ctx) == 'sent' then return true end
         done = ctx.use_ja(ja, target)
         if done then ctx.log(a.label) end
     elseif a.kind == 'ma' then
@@ -518,6 +596,14 @@ local function try(a, ctx, ja_set)
                 break
             end
         end
+    elseif a.kind == 'ready' then
+        if ctx.amnesia(p) then return false end
+        local pet = windower.ffxi.get_mob_by_target('pet')
+        local mv = pet_moves()[a.name]
+        if not pet or pet.status ~= 1 or not mv then return false end      -- (only while the pet fights)
+        if ready_charges() < (mv.mp_cost or 1) then return false end
+        done = ctx.use_ja(mv, '<me>')
+        if done then ctx.log(('Pet move %d: %s'):format(a.name, mv.en)) end
     elseif a.kind == 'ra' then
         local pre = prep(a, ctx, ja_set) if pre then return pre == 'sent' end
         windower.send_command('input /ra <t>')

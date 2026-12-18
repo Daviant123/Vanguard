@@ -254,8 +254,13 @@ cure.missing, cure.is_trust = missing, is_trust
 -- elsewhere(m) (optional, the team planner, vg_plan): another healer covers this member. He still counts towards a
 -- Curaga / Healing Breeze (party-wide damage is one Curaga, not single cures from every healer), but a single cure only
 -- goes to a member not covered elsewhere.
-function cure.plan(members, player, priority, being_cured, elsewhere)
+-- opts (Phase 2, 2.5 / 2.6; optional): panic = 3+ members are under heal.panic_hpp (vg_heal's emergency check): the
+-- Curaga tier is picked for the worst-off members and a weak one (Curaga / Curaga II far short of them) isn't cast;
+-- seal = Divine Seal is up or goes first (the Curaga heals twice as much); quick = the healer is being hit: the single
+-- cure that is quickest to cast among the ones that cover most of the HP missing (less time to be interrupted).
+function cure.plan(members, player, priority, being_cured, elsewhere, opts)
     priority = priority or {}
+    opts = opts or {}
     local hurt = {}
     -- predictive healing (3.2): HP% expected to be lost before the cure lands; it never changes WHO is under the cure
     -- line, only the order among those who are and (below) the tier
@@ -332,7 +337,7 @@ function cure.plan(members, player, priority, being_cured, elsewhere)
         end
         -- (someone in real danger the Curaga would not reach: a single cure for them first)
         if best and (best.has_worst or worst.m.hpp >= 30) then
-            local sp = cure.pick(best.total / #best.cover, player, cure.CURAGAS)
+            local sp = cure.pick_curaga(best.cover, player, opts)
             if sp then
                 return { spell = sp, target = best.c.m, curaga = true, covered = #best.cover,
                          why = ('%d members hurt%s'):format(#best.cover, best.fixed and (' around ' .. best.c.m.name) or '') }
@@ -370,6 +375,7 @@ function cure.plan(members, player, priority, being_cured, elsewhere)
     local cover = cure.COVER
     if mine.prio then cover = math.min(2, math.max(0.5, tonumber(S.heal.priority_cover) or cure.COVER)) end
     local sp = cure.pick(mine.missing, player, single, cover)
+    if sp and opts.quick then sp = cure.quickest(sp, mine.missing, player, single) end
     local why = ('%s at %d%%'):format(mine.m.name, mine.m.hpp)
     -- predictive healing (3.2): he keeps falling, so by the time this cure lands he will be missing more. If the cure
     -- picked would then land short, the next tier up - one tier at most (the overheal cap), never past his max HP.
@@ -394,6 +400,60 @@ function cure.plan(members, player, priority, being_cured, elsewhere)
     end
     if not sp then return nil end
     return { spell = sp, target = mine.m, why = why, fall = mine.fall > 0 and mine.fall or nil }
+end
+
+-- The Curaga for these covered members ({ m, missing } entries). Phase 2, 2.5 (his CharB log 2026-12-13, the Schah
+-- wipe: "Curaga -> CharA (6 members hurt)" right after Banneret Charge left six members near 1 HP): the tier used to
+-- come from their AVERAGE missing HP, so one member near full pulled it down. Now it is picked for the worst-off: the
+-- most HP missing by the member lowest in HP%, or the average when that is more.
+--   Reserve: outside a panic, when the tier picked is the biggest one ready and the next one down still covers 70 %,
+--   the smaller one goes and the big one stays ready for the next big hit ("keep one tier in reserve where avoidable").
+--   Panic (opts.panic): the smallest tier that covers the worst-off (with Divine Seal: twice its heal), else the biggest
+--   one ready; Curaga / Curaga II that would cover under 40 % of them: none (nil) - a single big cure goes instead.
+cure.RESERVE, cure.WEAK = 0.7, 0.4
+function cure.curaga_need(cover)
+    local lowest, total = nil, 0
+    for _, o in ipairs(cover) do
+        total = total + (o.missing or 0)
+        if not lowest or (o.m.hpp or 100) < (lowest.m.hpp or 100) then lowest = o end
+    end
+    if #cover == 0 then return 0 end
+    return math.max(total / #cover, lowest and lowest.missing or 0)
+end
+
+function cure.pick_curaga(cover, player, opts)
+    opts = opts or {}
+    local need = cure.curaga_need(cover)
+    local factor = opts.seal and 2 or 1
+    local cands = sorted(cure.CURAGAS, player)
+    if #cands == 0 then return nil end
+    local sp
+    for _, c in ipairs(cands) do
+        if cure.potency(c.en) * factor >= need * cure.COVER then sp = c break end
+    end
+    local biggest = cands[#cands]
+    if not sp then sp = biggest end
+    if opts.panic then
+        if (sp.en == 'Curaga' or sp.en == 'Curaga II') and cure.potency(sp.en) * factor < need * cure.WEAK then return nil end
+        return sp
+    end
+    if sp == biggest and #cands >= 2 then
+        local lower = cands[#cands - 1]
+        if cure.potency(lower.en) * factor >= need * cure.RESERVE then sp = lower end
+    end
+    return sp
+end
+
+-- Being hit (2.6): of the ready single cures that cover at least 60 % of what is missing (and heal at most half again
+-- as much as the normal pick: no Cure VI for a small top-up), the one with the shortest cast time (Cure VI casts in 2 s, Cure III-V in 2.5 s); the normal pick when none is quicker.
+function cure.quickest(sp, missing, player, list)
+    local best, best_t = sp, sp.cast_time or 3
+    for _, c in ipairs(sorted(list, player)) do
+        local t = c.cast_time or 3
+        local pc = cure.potency(c.en)
+        if t < best_t and pc >= missing * 0.6 and pc <= cure.potency(sp.en) * 1.5 then best, best_t = c, t end
+    end
+    return best
 end
 
 -- for the app: what it has learned on this job

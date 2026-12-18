@@ -151,7 +151,9 @@ jobs.WHM = {
         -- owns it; reactive = never used from the action list). Off by default: tick it on the Job tab.
         A('divine_caress', 'Divine Caress (right before a -na spell)', 'Healing', 'ja', 'Divine Caress', {when = 'always', reactive = true}),
         A('divine_seal', 'Divine Seal when party is low', 'Healing', 'ja', 'Divine Seal', {party_below = 40, when = 'always', on = {healer = true}}),
-        A('benediction', 'Benediction when party is critical (2-hour)', 'Healing', 'ja', 'Benediction', {party_below = 20, when = 'always'}),
+        -- (Phase 2, 2.5: 3 or more members under 30 %, not one member under 20 % - a two-hour on one member was wasted;
+        -- the emergency check in vg_heal uses it on its own too, by heal.benediction_min)
+        A('benediction', 'Benediction when 3+ members are critical (2-hour)', 'Healing', 'ja', 'Benediction', {party_below = 30, hurt_min = 3, reach = 20, when = 'always'}),
         A('regen_leader', 'Regen IV on leader', 'Support', 'ma', 'Regen IV', {target = '{leader}', when = 'combat', on = {healer = true}}),
         A('protectra', 'Protectra V', 'Buffs', 'ma', 'Protectra V', {buff = 'Protect', when = 'always', no_pld = true, on = {healer = true}}),
         A('shellra', 'Shellra V', 'Buffs', 'ma', 'Shellra V', {buff = 'Shell', when = 'always', on = {healer = true}}),
@@ -191,7 +193,7 @@ jobs.RDM = {
         A('free_nuke', 'Free nuke (best tier)', 'Offense', 'nuke', {'Thunder', 'Blizzard', 'Fire', 'Aero', 'Water', 'Stone'},
           {target = '<bt>', when = 'combat', mpp_above = 40, cooldown = 4, on = {nuker = true}}),
         A('saboteur', 'Saboteur', 'Debuffs', 'ja', 'Saboteur', {when = 'combat'}),
-        A('convert', 'Convert at low MP', 'Recovery', 'ja', 'Convert', {mpp_below = 15, hpp_below = 101, when = 'always', on = true}),
+        A('convert', 'Convert at low MP', 'Recovery', 'ja', 'Convert', {mpp_below = 15, hpp_below = 101, when = 'always', on = true, no_panic = true}),
     },
     debuffs = {support = 'Dia III,Distract III,Frazzle III,Slow II,Paralyze II', nuker = 'Dia III,Frazzle III'},
 }
@@ -251,11 +253,17 @@ jobs.BST = {
     roles = {'pet', 'melee'},
     ws = {'Decimation', 'Ruinator', 'Cloudsplitter', 'Mistral Axe', 'Primal Rend', 'Rampage'},
     actions = {
-        A('call_beast', 'Call Beast (needs a jug equipped)', 'Pet', 'ja', 'Call Beast', {pet = 'none', when = 'idle', on = {pet = true}}),
-        A('bestial_loyalty', 'Bestial Loyalty (needs a jug equipped)', 'Pet', 'ja', 'Bestial Loyalty', {pet = 'none', when = 'idle', on = {pet = true}}),
+        A('call_beast', 'Call Beast (the jug picked below, or the one equipped)', 'Pet', 'ja', 'Call Beast', {pet = 'none', when = 'idle', jug = true, on = {pet = true}}),
+        A('bestial_loyalty', 'Bestial Loyalty (the jug picked below, or the one equipped)', 'Pet', 'ja', 'Bestial Loyalty', {pet = 'none', when = 'idle', jug = true, on = {pet = true}}),
         A('fight', 'Fight (send pet in)', 'Pet', 'ja', 'Fight', {target = '<t>', pet = 'present', once = true, on = {pet = true}}),
         A('killer_instinct', 'Killer Instinct', 'Buffs', 'ja', 'Killer Instinct', {pet = 'present'}),
         A('spur', 'Spur', 'Pet', 'ja', 'Spur', {pet = 'present', cooldown = 180}),
+        -- Ready moves by number, as the game lists them for the pet that's out (a player's ask 2026-12-17: "pet move
+        -- 1234", the pet only has 2-4 moves). Used while the pet fights, when enough Ready charges are up (vg_actions).
+        A('pet_move_1', 'Pet move 1', 'Pet', 'ready', 1, {pet = 'present', cooldown = 3, on = {pet = true}}),
+        A('pet_move_2', 'Pet move 2', 'Pet', 'ready', 2, {pet = 'present', cooldown = 3}),
+        A('pet_move_3', 'Pet move 3', 'Pet', 'ready', 3, {pet = 'present', cooldown = 3}),
+        A('pet_move_4', 'Pet move 4', 'Pet', 'ready', 4, {pet = 'present', cooldown = 3}),
     },
 }
 

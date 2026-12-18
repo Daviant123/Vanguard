@@ -14,7 +14,7 @@ Where EasyFarm reads or writes game memory through EliteAPI, this uses Windower'
                                            wanted mob is the nearest
   Navigator (GotoNPC / FaceHeading)    ->  windower.ffxi.run / windower.ffxi.turn (the same as Vanguard's walking)
   cast monitoring (CastPercentEx)      ->  Vanguard's own casting wait (busy until the cast time is over)
-  chat log / key presses               ->  not used (Home Point On Death, Tab Targeting, Avoid Objects are left out)
+  chat log / key presses               ->  not used (Home Point On Death, Tab Targeting are left out; Avoid Objects is Vanguard's stuck detour, 1.7.3)
 No packets are sent.
 
 Priorities (higher first, EasyFarm's numbers): StartEngine (max), Dead 7, Zone 7, SetTarget 7, SetFighting 7,
@@ -24,6 +24,7 @@ Every state whose Check is true runs, in that order, each pass.
 local util = require('vg_util')
 local res = require('resources')
 local wschain = require('vg_wschain')
+local nav = require('vg_nav')            -- the zone's map: walking distance to a mob (Phase 2 2.3)
 
 local ef = {}
 local S, state, h
@@ -110,15 +111,16 @@ local function match_any(name, patterns)
     return false
 end
 
-local function route()
-    local pts = {}
-    for _, p in ipairs(util.split(S.farm.route or '', ';')) do
-        local x, y, z = p:match('^(%-?[%d%.]+):(%-?[%d%.]+):(%-?[%d%.]+)$')
-        if x then pts[#pts + 1] = { x = tonumber(x), y = tonumber(y), z = tonumber(z) } end
-    end
-    return pts
-end
+local function route() return util.route_points(S, h and h.log) end
 local ROUTE
+local SKIP = {}                          -- (1.7.4) mobs it couldn't get to: [id] = until
+-- (Phase 1.3, 2026-12-13) tries per mob that never got it fought: /targetbnpc next to it, /attack in reach, pulls
+-- (Provoke...). 3 tries, then 2 minutes off. Picks ("Now targeting") are NOT counted: CharB's log (12-12) shows a
+-- mob re-picked 5 times while she walked round an obstacle and then killed - a pick count would have dropped it.
+local TRIES, MAX_TRIES = {}, 3
+-- (the state machine's memory; declared here so give_up below can drop the target)
+local M = { target = nil, fighting = false, zone = nil, route_i = 1, route = nil }
+local function tries_of(id) TRIES[id] = TRIES[id] or { target = 0, attack = 0, pull = 0 } return TRIES[id] end
 
 -- UnitFilters.MobFilter
 function ef.mob_filter(mob, ids)
@@ -140,6 +142,8 @@ function ef.mob_filter(mob, ids)
     local me = windower.ffxi.get_mob_by_target('me')
     if me and math.abs((m.z or 0) - (me.z or 0)) > C.height then return false end
     if match_any(m.name, C.ignored) then return false end
+    -- (1.7.4) one it couldn't get to (behind a fence / wall): left alone for 2 minutes, unless it comes for us
+    if (SKIP[m.id] or 0) > clock() and not has_aggroed(m) then return false end
     if has_aggroed(m) and C.aggro then return true end
     -- party (alliance) claimed comes before the Mobs to Kill names, as in EasyFarm: whatever the party is fighting
     -- gets help even when its name isn't on the list (his report 2026-11-24: CharC stood by while the party
@@ -266,12 +270,28 @@ local function goto_pos(me, pos, tol)                   -- Navigator.GotoNPC / G
     return false
 end
 local function face(me, mob) h.face(me, mob) end
+-- a mob tried MAX_TRIES times without the fight starting: left alone for 2 minutes (unless it comes for us)
+local function give_up(t, what)
+    SKIP[t.id] = clock() + 120
+    TRIES[t.id] = nil
+    h.log(('[EasyFarm] %s: %s %d times and never fought - leaving it for 2 minutes'):format(t.name, what, MAX_TRIES))
+    if M.target and M.target.id == t.id then M.target, M.prog = nil, nil reset_nav() end   -- (not another mob's walk)
+end
 
 -- Player.SetTarget (memory) -> normal commands: the party's mob with /ta <bt>, else /targetbnpc (nearest enemy)
 local function set_target(target)
     local t = windower.ffxi.get_mob_by_target('t')
     if t and t.id == target.id then return true end
     if h.recently('ef:target', 1) then return false end
+    -- (Phase 1.3) right next to it and still not targeted after 3 tries 2.5 s apart (out of sight, behind another
+    -- one): leave it. Not one that is fighting us (it comes to us anyway) - a tries count is for mobs standing there.
+    if dist(target) <= C.melee + 2 and not has_aggroed(target) then
+        local tr = tries_of(target.id)
+        if clock() - (tr.target_t or -99) >= 2.5 then
+            if tr.target >= MAX_TRIES then give_up(target, 'tried to target it') return false end
+            tr.target, tr.target_t = tr.target + 1, clock()
+        end
+    end
     h.mark('ef:target')
     local bt = windower.ffxi.get_mob_by_target('bt')
     if bt and bt.id == target.id then windower.send_command('input /ta <bt>')
@@ -347,7 +367,6 @@ end
 ------------------------------------------------------------------------
 -- The states
 ------------------------------------------------------------------------
-local M = { target = nil, fighting = false, zone = nil, route_i = 1, route = nil }
 local function target_ok(ids) return M.target and ef.mob_filter(M.target, ids) end
 
 -- No NEW mob while I or a party player (not a trust, not someone KO'd) is under farm.pull_hp (50 %; 0 = off).
@@ -497,21 +516,35 @@ local STATES = {
           -- one the filters allow, and until the fight starts a nearer one that shows up takes over. A mob that is
           -- already ours (claimed by the party, or fighting) is kept until it dies.
           local cur = target_ok(ids) and windower.ffxi.get_mob_by_id(M.target.id) or nil
-          if cur and (party_claim(cur, ids) or fighting(cur) or player.status == 1) then return false end
+          if cur and (party_claim(cur, ids) or fighting(cur) or player.status == 1) then TRIES[cur.id] = nil return false end
           if h.recently('ef:scan', 1) then return false end            -- UnitArrayCheckRate 1 s
           h.mark('ef:scan')
           -- between fights: the Finish list first (End clears this; 6 s at most, and never with a mob on us)
           if M.end_pending then
               if any_aggro(ids) or clock() - M.end_pending > 6 then M.end_pending, M.end_used = nil, nil else return false end
           end
+          -- Phase 2 2.3: with a map of the zone, nearest by walking distance; a mob with no way to it on the map, or
+          -- whose way round is more than twice the straight line, is left alone (said once) - unless it is on us or
+          -- the party (it comes to us)
+          local me = windower.ffxi.get_mob_by_target('me')
+          local function wdist(m, current)
+              if not me or has_aggroed(m) or party_claim(m, ids) then return dist(m) end
+              local ok, len = nav.reachable(me, m, current)
+              if not ok then return nil end
+              return len or dist(m)
+          end
+          -- the current one is looked at first (before the others use up the plans of this moment), and is never
+          -- counted as twice its straight line for want of a look: it would lose to any looked-at mob a bit nearer
+          local cd = cur and (wdist(cur, true) or math.huge)   -- (the map shows no way to it: any other is better)
           local best, bd
           for _, m in pairs(windower.ffxi.get_mob_array() or {}) do
               if type(m) == 'table' and m.is_npc and m.spawn_type == 16 and ef.mob_filter(m, ids) then
-                  local d = dist(m)
-                  if not bd or d < bd then best, bd = m, d end
+                  local d
+                  if cur and m.id == cur.id then d = cd < math.huge and cd or nil else d = wdist(m) end
+                  if d and (not bd or d < bd) then best, bd = m, d end
               end
           end
-          if cur and best and best.id ~= cur.id and bd >= dist(cur) - 1 then return false end   -- (not worth switching)
+          if cur and best and best.id ~= cur.id and bd >= cd - 1 then return false end   -- (not worth switching)
           if best and (not cur or best.id ~= cur.id) then
               -- a new mob: EasyFarm's End state resets each action's Usages and runs the Finish list after a fight, but
               -- here a new target is picked at once, so End never ran - a pull with a use limit (Fire, limit 2) stayed
@@ -526,7 +559,12 @@ local STATES = {
                   return false
               end
               M.target = best
-              h.log(('[EasyFarm] Now targeting %s : %d (%.1f yalms)'):format(best.name, best.id, bd))
+              -- (Phase 1.3) logged once per mob: the same mob picked again (the filters flicker while she walks a
+              -- ramp or round an obstacle) filled the log with "Now targeting" lines that looked like a loop
+              if M.logged ~= best.id then
+                  M.logged = best.id
+                  h.log(('[EasyFarm] Now targeting %s : %d (%.1f yalms)'):format(best.name, best.id, bd))
+              end
           elseif not best then
               M.target = nil
           end
@@ -583,9 +621,13 @@ local STATES = {
       enter = function() reset_nav() end,
       run = function(player, ids, plist, me)
           local t = windower.ffxi.get_mob_by_id(M.target.id)
+          if not t then M.target = nil return end                     -- (gone: despawned / out of the mob array)
+          -- (Phase 1.3) pulled 3 times (Provoke...) and it never came / never became the party's: leave it
+          local tr = tries_of(t.id)
+          if tr.pull >= MAX_TRIES and not fighting(t) and not party_claim(t, ids) then give_up(t, 'pulled') return end
           for _, a in ipairs(list_of('pull')) do
               if ef.targeted_ok('pull', a, player, ids, t) then
-                  if use_targeted('pull', a, t, player, me) == 'used' then M.pulled = t.id end
+                  if use_targeted('pull', a, t, player, me) == 'used' then M.pulled = t.id tr.pull = tr.pull + 1 end
                   return
               end
           end
@@ -694,7 +736,20 @@ local STATES = {
               -- (only a jump to a nearer point: with waypoints far apart it kept going back to the one it stood on)
               if bd and bd < dw and best ~= M.route_i - 1 then M.route_i = best w = pts[best] end
           end
-          if goto_pos(me, w, 1) then M.route_i = M.route_i + 1 end
+          -- 1.7.4 (his report 2026-12-11, routes "in short bursts instead of a fluent run"): reaching a waypoint used to
+          -- stop the run (goto_pos stops on arrival), every ~4 yalms; now it turns straight on to the next one
+          local wx, wy = w.x - me.x, w.y - me.y
+          -- (1.7.5) already past it (gone round something next to it): beyond it toward the next point
+          local nx = pts[M.route_i + 1]
+          local round = state.path_done_t and clock() - state.path_done_t < 3   -- (just went the learned way round)
+          local passed = round and nx and math.sqrt(wx * wx + wy * wy) < 10 and ((me.x - w.x) * (nx.x - w.x) + (me.y - w.y) * (nx.y - w.y)) > 0
+          -- (1.7.7) a point right by a known zone exit counts as reached: walking to it would run into the next zone
+          local zlx = package.loaded.vg_zonelines
+          if math.sqrt(wx * wx + wy * wy) <= 1.5 or passed or (zlx and zlx.near_exit(w.x, w.y)) then
+              M.route_i = M.route_i + 1
+              local nxt = pts[M.route_i]
+              if nxt and h.run_toward(me, nxt) then moving = true end
+          elseif h.run_toward(me, w) then moving = true end
       end,
       exit = function() reset_nav() end },
     { name = 'Approach', pri = 0,
@@ -721,6 +776,23 @@ local STATES = {
           -- (a mob on the party that stayed out of reach: closed in on even with Approach off - vg_farm's stuck check)
           local close_in = state.farm_close_in == t.id and fighting(t)
           if (C.approach and not waiting) or close_in then goto_pos(me, t, C.melee) else reset_nav() end
+          -- 1.7.4 (his report 2026-12-11: CharB "got stuck trying to go through a fence"): walking to a mob that isn't
+          -- coming and getting no yalm closer for 15 s (30 s while going around something): it is out of reach -
+          -- skipped for 2 minutes, the next one is picked
+          if (C.approach and not waiting) and not fighting(t) and dist(t) > C.melee + 1 then
+              local pg = M.prog
+              if not pg or pg.id ~= t.id then pg = { id = t.id, best = dist(t), t = clock() } M.prog = pg end
+              if dist(t) < pg.best - 1 then pg.best, pg.t = dist(t), clock() end
+              if h.detouring and h.detouring() then pg.detoured = true end
+              if clock() - pg.t > (pg.detoured and 30 or 15) then
+                  SKIP[t.id] = clock() + 120
+                  h.log(('[EasyFarm] Can\'t get to %s (no closer in %d s) - leaving it for 2 minutes'):format(t.name, pg.detoured and 30 or 15))
+                  M.target, M.prog = nil, nil
+                  if package.loaded.vg_safety then package.loaded.vg_safety.reset_detour() end
+                  reset_nav()
+                  return
+              end
+          end
           face(me, t)
           local targeted = set_target(t)
           -- Approach off: only a mob that is coming (fighting) or already in reach is engaged; /attack on one standing
@@ -731,6 +803,12 @@ local STATES = {
               h.log(('[EasyFarm] %s is %.0f yalms away, no pull ready and Approach is off: waiting for a pull'):format(t.name, dist(t)))
           end
           if C.engage and targeted and reachable and player.status ~= 1 and dist(t) < 25 and not h.recently('ef:attack', 2) then
+              -- (Phase 1.3) 3 /attack within reach that didn't engage: leave it (counted only in reach - from afar
+              -- the /attack is the walk's "too far" and doesn't say the mob can't be fought)
+              local tr = tries_of(t.id)
+              local close = dist(t) <= C.melee + 2 and not has_aggroed(t)      -- (one fighting us comes anyway)
+              if close and tr.attack >= MAX_TRIES then give_up(t, 'engaged') return end
+              if close then tr.attack = tr.attack + 1 end
               h.mark('ef:attack')
               if dist(t) <= C.melee + 0.5 or not C.approach then reset_nav() end
               windower.send_command('input /attack <t>')
@@ -759,6 +837,7 @@ function ef.start()
     -- StartEngineState: every action's recast timer starts now; a fresh machine
     state.ef_meta, state.ef_cache, state.ef_wait = {}, {}, 0
     M.target, M.fighting, M.route_i, M.route = nil, false, 1, nil
+    SKIP, M.prog, TRIES, M.logged = {}, nil, {}, nil
     M.zone = (windower.ffxi.get_info() or {}).zone
     M.started = true
 end
@@ -774,6 +853,8 @@ function ef.tick(player)
     -- target isn't the one picked (then that one is the target now) (his report 2026-10-22: "sometimes the vanguard
     -- will not face the monsters")
     if player.status == 1 then
+        if next(TRIES) then TRIES = {} end                         -- fighting: every mob's tries start over (Phase 1.3)
+        M.logged = nil                                             -- (the next pick is logged, even the same id respawned)
         local t = windower.ffxi.get_mob_by_target('t') or windower.ffxi.get_mob_by_target('bt')
         if t and t.is_npc and t.spawn_type == 16 and (t.hpp or 0) > 0 then
             if not M.target or M.target.id ~= t.id then M.target = t end
@@ -783,7 +864,17 @@ function ef.tick(player)
     -- the Executor's waits (global cooldown, a cast in progress): EasyFarm's thread sleeps; nothing happens meanwhile
     -- (and standing still meanwhile: EasyFarm's walking always finishes before a pause; left running, he ran past the
     -- mob and back again and again - his report 2026-10-21: "approach just makes him run back and forth")
-    if (state.ef_wait or 0) > clock() or (state.busy_until or 0) > clock() then reset_nav() return true end
+    if (state.ef_wait or 0) > clock() or (state.busy_until or 0) > clock() then
+        -- 1.7.4 (his report 2026-12-11: route running "in short bursts"): walking the route (Travel), the short wait after
+        -- an ability keeps walking; walking to a mob still stops (it ran past the mob and back, 2026-10-21); casting stops
+        local travel_state
+        for _, st in ipairs(STATES) do if st.name == 'Travel' then travel_state = st end end
+        if state.ef_cache and state.ef_cache.Travel and not M.target and (state.casting_until or 0) <= clock() and travel_state then
+            local ids, plist = party_ids()
+            if travel_state.check(player, ids, plist, me) then pcall(travel_state.run, player, ids, plist, me) return true end
+        end
+        reset_nav() return true
+    end
     local wait_before = state.ef_wait or 0
     local ids, plist = party_ids()
     state.ef_cache = state.ef_cache or {}
@@ -812,6 +903,7 @@ function ef.tick(player)
 end
 
 function ef.target() return M.target end                           -- (for the tests)
+function ef.tries(id) return TRIES[id] end
 function ef.states() return STATES end
 
 function ef.init(settings, runtime_state, helpers)

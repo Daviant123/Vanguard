@@ -62,13 +62,34 @@ local function ended(t)
 end
 function wschain.in_charge(t) return wschain.mode_on() and not ended(t) end
 
+-- A chain step that was sent waits for its result (wschain.on_action) at most this long (s).
+local PENDING_FOR = 6
+-- A skillchain step has to follow the last one that landed within about this long (s), or the skillchain is gone.
+local SC_WINDOW = 8
+-- A sent step with no result after PENDING_FOR s was never performed: forget it (the step stays).
+local function expire_pending()
+    local c = state.wschain
+    if c and c.pending and clock() - c.pending.at > PENDING_FOR then
+        c.pending = nil
+        if c.i > 1 then c.missed = true end   -- never performed: same as a miss (window check in next())
+    end
+end
+
 -- The weapon skill to use now, 'hold' (chain set, not yet), or nil (no chain, or it ran to its end: normal WS).
 function wschain.next(player, t)
     local ws = list()
     if #ws == 0 or not t or not any_fits() then return nil end
     state.wschain = state.wschain or { i = 1, target = nil, last = -100 }
     local c = state.wschain
-    if c.target ~= t.id or clock() - c.last > 20 then c.i, c.target = 1, t.id end
+    expire_pending()
+    if c.target ~= t.id or clock() - c.last > 20 then c.i, c.target, c.pending, c.missed = 1, t.id, nil, nil end
+    if c.pending then return 'hold' end                        -- the last step's result isn't in yet
+    -- A later step missed and the skillchain window has closed while TP came back: trying that step again alone
+    -- would open a new skillchain the rest of the chain wasn't picked for, so start again from the first.
+    if c.missed and c.i > 1 and clock() - (c.landed_at or -100) > SC_WINDOW then
+        c.i, c.missed = 1, nil
+        if h and h.log then h.log('The skillchain window closed after the miss: the weapon skill chain starts over') end
+    end
     if c.i > #ws then return nil end                           -- ran to its end (no repeat): normal weapon skill
     local need = math.max(1000, tonumber(S.ws.tp) or 1000)
     if player.vitals.tp < need or clock() - c.last < 4 then return 'hold' end
@@ -95,13 +116,51 @@ function wschain.due(player, t)
     return nx ~= nil and nx ~= 'hold'
 end
 
--- Called after the chain's weapon skill was sent.
+-- Did this weapon skill (action category 3) land? Phase 1 item 1.6 (2026-12-13): a weapon skill that misses, is
+-- absorbed by shadows, is dodged/evaded or has no effect on the main target makes no skillchain step, so the fixed
+-- skillchain (sc.steps) and this chain only move on when it lands. Read from the action event only (no packets sent).
+local NOT_LANDED = { [31] = true, [32] = true, [188] = true, [189] = true, [190] = true, [282] = true,
+                     [283] = true, [324] = true, [354] = true }
+function wschain.landed(act)
+    if type(act) ~= 'table' or act.category ~= 3 then return false end
+    local tg = act.targets and act.targets[1]
+    local a = tg and tg.actions and tg.actions[1]
+    if not a then return false end
+    return not NOT_LANDED[tonumber(a.message) or 0]
+end
+
+-- Called after the chain's weapon skill was sent. The step only moves on when the action event says it landed
+-- (wschain.on_action); one that misses is tried again, and one the game never performed (no action within
+-- PENDING_FOR s: TP gone, out of range, stunned...) leaves the step where it was.
 function wschain.used()
     local c = state.wschain
     if not c then return end
     c.last = clock()
-    c.i = c.i + 1
-    if c.i > #list() and wschain.rep() then c.i = 1 end
+    local name = list()[c.i]
+    local w = name and util.wskill(name)
+    c.pending = w and { ws = w.en:lower(), target = c.target, at = clock() } or nil
+end
+
+-- Our own weapon skill's result (registered in init): the pending chain step lands -> next step; misses -> same step.
+function wschain.on_action(act)
+    local c = state and state.wschain
+    local p = c and c.pending
+    if not p or type(act) ~= 'table' or act.category ~= 3 then return end
+    local me = windower.ffxi.get_player()
+    if not me or act.actor_id ~= me.id then return end
+    local ws = res.weapon_skills[act.param]
+    if not ws or ws.en:lower() ~= p.ws then return end        -- another weapon skill of ours (Aftermath, finisher)
+    local tg = act.targets and act.targets[1]
+    if p.target and (not tg or tg.id ~= p.target) then return end -- the same weapon skill on another mob
+    c.pending = nil
+    -- (c.last stays the time it was sent: the 4 s gap between chain steps counts from the /ws, as before)
+    if wschain.landed(act) then
+        c.i, c.missed, c.landed_at = c.i + 1, nil, clock()
+        if c.i > #list() and wschain.rep() then c.i = 1 end
+    else
+        c.missed = true
+        if h and h.log then h.log(ws.en .. " didn't land: the weapon skill chain tries it again") end
+    end
 end
 
 -- What step it's on, for the app.
@@ -208,8 +267,13 @@ function wschain.load(player, name)
     return nil
 end
 
+local registered = false
 function wschain.init(settings, runtime_state, helpers)
     S, state, h = settings, runtime_state, helpers
+    if not registered then
+        registered = true
+        windower.register_event('action', function(act) wschain.on_action(act) end)
+    end
 end
 
 return wschain

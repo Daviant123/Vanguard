@@ -37,8 +37,8 @@ local since = {}          -- condition key -> time it started (for "for N second
 local last_sent = {}      -- alert key -> time last sent
 local mp_was_low = false  -- a low-MP alert went out: say "MP OK" once it is back over the limit
 
-local function alert(player, key, text)
-    if last_sent[key] and clock() - last_sent[key] < (tonumber(S.alerts['repeat']) or 60) then return end
+local function alert(player, key, text, every)
+    if last_sent[key] and clock() - last_sent[key] < (every or tonumber(S.alerts['repeat']) or 60) then return end
     last_sent[key] = clock()
     local to = (S.leader ~= '' and S.leader) or '*'
     windower.send_ipc_message(('vg_alert %s %s|%s'):format(to, player.name, text))
@@ -49,6 +49,38 @@ local function held(key, cond, secs)
     if not cond then since[key] = nil return false end
     since[key] = since[key] or clock()
     return clock() - since[key] >= secs
+end
+
+-- Healer alarm (his ask 2026-12-17, after the 12-15 wipe: CharC sat paused while CharB died). On a healer: someone
+-- in the party has been under alerts.heal_hp (50 %) for 6 s and I haven't sent a cure in that time -> the leader hears it
+-- at once, with the reason when it's known (paused, asleep, silenced, out of MP, too far). Every 20 s while it lasts.
+local NOT_ACTING = { [2] = 'asleep', [19] = 'asleep', [7] = 'petrified', [28] = 'terrorized', [14] = 'charmed',
+    [17] = 'charmed', [10] = 'stunned', [6] = 'silenced', [29] = 'muted', [16] = 'under Amnesia' }
+function alts.healer_alarm(player)
+    if not S.modules.heal or not S.alts.alerts then return end
+    local ok, heal = pcall(require, 'vg_heal')
+    if not ok or not heal.is_healer or not heal.is_healer(player) then return end
+    local line = tonumber(S.alerts.heal_hp) or 50
+    local worst
+    for _, k in ipairs({ 'p0', 'p1', 'p2', 'p3', 'p4', 'p5' }) do
+        local m = (windower.ffxi.get_party() or {})[k]
+        if type(m) == 'table' and m.mob and (m.hpp or 100) > 0 and (m.hpp or 100) < line and (not worst or m.hpp < worst.hpp) then
+            worst = m
+        end
+    end
+    local cured_lately = state.last_cure_at and clock() - state.last_cure_at < 6
+    if not held('noheal', worst ~= nil and not cured_lately, 6) then return end
+    local why
+    if state.away then why = 'paused (leader away)' end
+    for _, b in ipairs(player.buffs or {}) do if not why and NOT_ACTING[b] then why = NOT_ACTING[b] end end
+    local v = player.vitals or {}
+    if not why and (v.max_mp or 0) > 0 and (v.mpp or 100) < 10 then why = 'out of MP' end
+    if not why and worst.mob.distance and math.sqrt(worst.mob.distance) > 21 then
+        why = ('%s is %d yalms away'):format(worst.name, math.floor(math.sqrt(worst.mob.distance)))
+    end
+    local text = ('NOT HEALING: %s at %d%%%s'):format(worst.name, worst.hpp, why and (' (' .. why .. ')') or '')
+    h.log(text)
+    alert(player, 'noheal', text, 20)
 end
 
 function alts.alerts(player)

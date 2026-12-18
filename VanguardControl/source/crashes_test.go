@@ -40,6 +40,15 @@ func TestCrashReports(t *testing.T) {
 	if !strings.Contains(title, "event action") || !strings.Contains(body, "attempt to index a nil value") || !strings.Contains(body, "vg_x.lua:12") {
 		t.Errorf("the report should say what broke and where:\n%s\n%s", title, body)
 	}
+	if !strings.HasPrefix(title, "[crash] Vanguard 0.29.0: ") || !strings.Contains(body, "**Crashed version:** Vanguard 0.29.0") {
+		t.Errorf("the report should say which addon version crashed:\n%s\n%s", title, body)
+	}
+	if got := crashedVersion(&crashReport{Source: "app", Version: "2.4.9"}); got != "Control 2.4.9" {
+		t.Errorf("an app crash names the app's version, got %q", got)
+	}
+	if got := crashedVersion(&crashReport{Source: "addon"}); got != "Vanguard ?" {
+		t.Errorf("a report without a version says so, got %q", got)
+	}
 	if strings.Contains(body+title, "Zorbak") || strings.Contains(body, `Users\someone`) {
 		t.Errorf("character names and the Windows user must be taken out:\n%s", body)
 	}

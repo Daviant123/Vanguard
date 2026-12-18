@@ -11,8 +11,14 @@ How it works
     warp   a warp choice (0x05C: Home Points, Survival Guides, Waypoints...) - with the menu's id
     trade  you traded items / gil to an NPC (0x036) - by item id and count
     buy    you bought from an NPC shop (0x083) - shop slot and count
-  The others (mirror on, idle, within 6' of that NPC) do the same steps in order with their own NPC id / index /
+  The others (mirror on, idle) do the same steps in order with their own NPC id / index /
   inventory slots, 0.6 s apart: talk, wait for their own menu (0x032 / 0x034) or shop (0x03C), then each choice.
+  Walking there (Phase 2 item 2.4): an alt more than 5' from that NPC (or not seeing it yet) first runs to it with
+  normal running (windower.ffxi.run, like follow) - toward the NPC, or toward where the leader saw it (the talk / trade
+  message carries its x / y and zone) until it shows up - and stops within 3'. It gives up after 20 s (or when the NPC
+  is over 60' away, in another zone, or DO NOT MOVE is on) and says why. The menu choices wait in the queue meanwhile.
+  It also stops (and drops the queue) on //vg off or a Hold / Retreat order. "Close enough" is the flat (x / y)
+  distance, so an NPC on a raised step still counts. mirror.walking() says when it's running (for other modules).
   Safety: a choice is only sent when their menu has the SAME menu id as yours (else they stop and say so); a trade
   only when they have every item; nothing while fighting, dead or far away; the queue is dropped after 20 s idle.
   Packets sent (only these, only here): 0x01A talk, 0x05B, 0x05C, 0x036, 0x083.
@@ -21,6 +27,7 @@ How it works
 local mirror = {}
 local S, state, h
 local queue, busy, ev, shop = {}, false, nil, nil
+local walking_now, stop_at = false, nil  -- running to an NPC right now; when //vg off last asked us to stop
 
 local function clock() return os.clock() end
 local function le32(n) n = math.floor(n) % 4294967296 return string.char(n % 256, math.floor(n / 256) % 256, math.floor(n / 65536) % 256, math.floor(n / 16777216) % 256) end
@@ -32,6 +39,11 @@ local function unhex(x) return (x:gsub('%x%x', function(p) return string.char(to
 local function patch(s, at, bytes) return s:sub(1, at) .. bytes .. s:sub(at + #bytes + 1) end
 
 function mirror.on() return S.mirror and S.mirror.on == true end
+
+-- true while this alt runs to an NPC for a mirrored menu (other modules could leave movement / casting alone then)
+function mirror.walking() return walking_now end
+
+local WALK_START, WALK_STOP, WALK_GIVEUP, WALK_MAX = 5, 3, 20, 60   -- yalms, yalms, seconds, yalms
 
 local function npc_named(name)
     local m = windower.ffxi.get_mob_by_name(name)
@@ -46,13 +58,24 @@ local function send(step) windower.send_ipc_message('vg_mirror|' .. table.concat
 ------------------------------------------------------------------------
 local leading                    -- { npc = name, at } the NPC we're talking to (for trades / choices)
 
+-- adds where the NPC stands (x|y|zone) so far-away alts can walk there; nothing when its position is unknown (an alt
+-- that can't see the NPC then refuses, instead of running toward a made-up spot at 0,0)
+local function with_spot(step, m)
+    if m.x and m.y then
+        step[#step + 1] = ('%.1f'):format(m.x)
+        step[#step + 1] = ('%.1f'):format(m.y)
+        step[#step + 1] = (windower.ffxi.get_info() or {}).zone or 0
+    end
+    return step
+end
+
 function mirror.outgoing(id, data, injected)
     if injected or not mirror.on() or busy then return end
     if id == 0x01A and #data >= 0x10 and u16(data, 0x0A) == 0 then                  -- talk
         local m = windower.ffxi.get_mob_by_id(u32(data, 0x04))
         if m and m.is_npc and m.spawn_type ~= 16 and m.name then
             leading = { npc = m.name, at = clock() }
-            send({ 'talk', m.name })
+            send(with_spot({ 'talk', m.name }, m))
         end
     elseif not leading or clock() - leading.at > 120 then return
     elseif id == 0x05B and #data >= 0x14 then
@@ -72,7 +95,7 @@ function mirror.outgoing(id, data, injected)
         local m = windower.ffxi.get_mob_by_id(u32(data, 0x04))
         if m and m.name and #parts > 0 then
             leading = { npc = m.name, at = clock() }
-            send({ 'trade', m.name, table.concat(parts, ',') })
+            send(with_spot({ 'trade', m.name, table.concat(parts, ',') }, m))
         end
     elseif id == 0x083 and #data >= 0x10 then
         leading.at = clock()
@@ -174,12 +197,85 @@ local function run(step)
     return true
 end
 
+------------------------------------------------------------------------
+-- Walking to the NPC first (Phase 2 item 2.4): normal running only
+------------------------------------------------------------------------
+-- where the leader saw the NPC: talk|npc|x|y|zone, trade|npc|items|x|y|zone (older messages carry none)
+local function seen_at(step)
+    local k = step[1] == 'trade' and 4 or 3
+    local x, y, zone = tonumber(step[k]), tonumber(step[k + 1]), tonumber(step[k + 2])
+    if x and y then return { x = x, y = y, zone = zone } end
+end
+
+-- one look: 'near' (close enough, talk now), 'walk' (running toward it) or 'fail', why. Never sleeps (runs in pcall).
+local function walk_step(step, walking, started, was_enabled)
+    local npc = step[2]
+    if not mirror.on() then return 'fail', 'turned off: stopped' end
+    -- Vanguard's own stop controls: //vg off (or Vanguard switched off while walking), the leader's / app's Hold
+    if (stop_at and stop_at >= started) or (was_enabled and S.enabled == false) then return 'fail', 'Vanguard is off: stopped' end
+    if not idle_ok() then return 'fail', 'not idle (fighting, resting or dead): stopped' end
+    local me = windower.ffxi.get_mob_by_target('me')
+    if not me or not me.x then return 'fail', "can't find my own position: stopped" end
+    -- changed zone since the leader's message (e.g. ran over a zone line): a same-named NPC here is not the one
+    local seen, here = seen_at(step), (windower.ffxi.get_info() or {}).zone
+    if seen and seen.zone and here and seen.zone ~= here then return 'fail', ('%s is in another zone: stopped'):format(npc) end
+    local m = windower.ffxi.get_mob_by_name(npc)
+    if not (m and m.is_npc and m.valid_target ~= false and m.distance and m.x) then m = nil end
+    local goal
+    if m then
+        -- flat distance (x / y) decides, like the steering: an NPC on a raised step is never within 3' in 3D, and
+        -- the alt ran back and forth over it until the 20 s give-up. The game's own reach (3D, under 6') still counts.
+        local flat, d3 = math.sqrt((m.x - me.x) ^ 2 + (m.y - me.y) ^ 2), math.sqrt(m.distance)
+        if d3 < 6 and flat <= (walking and WALK_STOP or WALK_START) then return 'near' end
+        if flat <= WALK_STOP then return 'fail', ("%s is out of reach (%d' above or below me): stopped"):format(npc, math.floor(d3)) end
+        goal = m
+    else
+        goal = seen_at(step)
+        if not goal then return 'fail', ('%s is not in sight: stopped'):format(npc) end
+        local zone = (windower.ffxi.get_info() or {}).zone
+        if goal.zone and zone and goal.zone ~= zone then return 'fail', ('%s is in another zone: stopped'):format(npc) end
+    end
+    -- Hold / Retreat only stop the walk: an alt already standing by the NPC still copies the menu (as before 2.4)
+    if state and (state.hold or state.retreat) then return 'fail', 'holding position (Hold / Retreat): stopped' end
+    local dx, dy = goal.x - me.x, goal.y - me.y
+    local len = math.sqrt(dx * dx + dy * dy)
+    if not m and len <= WALK_STOP then return 'fail', ('%s is not here: stopped'):format(npc) end
+    if not walking and len > WALK_MAX then return 'fail', ("%s is %d' away (too far to walk): stopped"):format(npc, math.floor(len)) end
+    if S.farm and S.farm.stay then return 'fail', ("%s is not within %d' and DO NOT MOVE is on: stopped"):format(npc, WALK_START) end
+    if len < 0.01 then return 'walk' end
+    if not walking then h.log(("Menu mirror: walking to %s (%d')"):format(npc, math.floor(len + 0.5))) end
+    windower.ffxi.run(dx / len, dy / len)
+    return 'walk'
+end
+
+-- runs to the NPC if needed; true when close enough to talk / trade. Sleeps here, outside pcall.
+local function walk_to(step)
+    local started, walking, was_enabled = clock(), false, S.enabled == true
+    while true do
+        local ok, res, msg = pcall(walk_step, step, walking, started, was_enabled)
+        if not ok then res, msg = 'fail', 'error: ' .. tostring(res) end
+        if res == 'walk' and clock() - started > WALK_GIVEUP then
+            res, msg = 'fail', ("couldn't reach %s in %d s: stopped"):format(step[2], WALK_GIVEUP)
+        end
+        if res ~= 'walk' then
+            walking_now = false
+            if walking then pcall(windower.ffxi.run, false) end
+            if res == 'near' then return true end
+            why(msg) return false
+        end
+        walking, walking_now = true, true
+        coroutine.sleep(0.2)
+    end
+end
+
 local function worker()
     busy = true
     local last = clock()
     while true do
         local step = table.remove(queue, 1)
-        if step then
+        if step and (step[1] == 'talk' or step[1] == 'trade') and not walk_to(step) then
+            last = clock()                                   -- (could not get there: why() said so, queue dropped)
+        elseif step then
             last = clock()
             local ok, go, wait = pcall(run, step)
             if not ok then why('error: ' .. tostring(go)) end
@@ -203,7 +299,9 @@ function mirror.on_ipc(msg)
     if #step < 2 then return end
     queue[#queue + 1] = step
     if #queue > 30 then table.remove(queue, 1) end
-    if not busy then coroutine.schedule(worker, 0) end
+    -- (busy at once: two messages in the same frame used to start two workers, and the second took the menu choice
+    -- while the first was still walking / waiting for the menu)
+    if not busy then busy = true coroutine.schedule(worker, 0) end
 end
 
 function mirror.command(args)
@@ -222,6 +320,14 @@ end
 function mirror.init(settings, runtime_state, helpers)
     S, state, h = settings, runtime_state, helpers
     S.mirror = S.mirror or { on = false }
+    -- //vg off stops a mirror walk and drops what's queued (Vanguard.lua's own handler stops the run only once, and
+    -- the walk would start it again 0.2 s later). Our own listener: Vanguard.lua stays untouched.
+    windower.register_event('addon command', function(cmd)
+        if cmd and cmd:lower() == 'off' then
+            stop_at = clock()
+            queue = {}
+        end
+    end)
 end
 
 return mirror

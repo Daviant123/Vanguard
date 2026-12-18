@@ -131,6 +131,9 @@ table.board td { vertical-align: top; }
 #quickbar button small { color: var(--muted); margin-left: 4px; }
 #addonbar { display: none; padding: 8px 14px; border-bottom: 1px solid var(--line); background: #2b2618; gap: 8px; align-items: center; flex-wrap: wrap; }
 #addonbar.show { display: flex; }
+#wizard .box { margin-bottom: 10px; border-color: var(--accent); }
+#wizard code { font-size: 15px; padding: 3px 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; user-select: all; }
+#wizard ol { margin: 6px 0 0 18px; padding: 0; } #wizard li { margin: 4px 0; }
 #addonbar.ok { background: rgba(76,175,122,.08); }
 #addonbar b { color: var(--accent); }
 .pill.warn { background: rgba(224,96,90,.18); color: var(--bad); }
@@ -248,19 +251,32 @@ table.sgrid .na { color: var(--line); }
     <div class="empty">No characters yet.
       <ol class="steps">
         <li>Follow the bar above if it asks for anything (the app installs Vanguard for you).</li>
-        <li>Log in your characters with Windower.</li>
+        <li>Log in your characters with Windower and type <b>//lua load vanguard</b> in one game window (the app then offers to load the rest).</li>
         <li>Click the one you play, then <b>Set up party</b>.</li>
         <li>Tick what each one should do, then <b>Start all</b>.</li>
       </ol>
     </div>
   </aside>
   <div class="main">
+    <div id="wizard"></div>
     <div id="panel"></div>
     <div><div class="hint" style="margin-bottom:4px">Activity</div><div id="log"></div></div>
   </div>
 </div>
 
 <script>
+// Panel safety (2.9, security.go): every /api/ call goes as a JSON POST with this launch's token, which the app
+// writes into this page. A web page elsewhere can't command the bot. An old token (the app restarted) reloads the page.
+const VG_TOKEN = "__VG_TOKEN__";
+if (typeof window.fetch === "function") { const fetch0 = window.fetch.bind(window);
+  window.fetch = (url, o) => {
+    if (typeof url !== "string" || !url.startsWith("/api/")) return fetch0(url, o);
+    o = Object.assign({}, o, {method: "POST"});
+    o.headers = Object.assign({"Content-Type": "application/json"}, o.headers, {"X-Vanguard-Token": VG_TOKEN});
+    if (o.body == null) o.body = "{}";
+    return fetch0(url, o).then(r => { if (r.status === 403 && r.headers.get("X-Vanguard-Reload")) location.reload(); return r; });
+  };
+}
 const MODULES = ["follow","assist","heal","raise","cleanse","buffs","mana","rest","actions","ws","sc","burst","songs","geo","debuff","dispel","triggers","trusts","farm"];
 const GROUPS = ["Buffs","Offense","Defense","Healing","Support","Debuffs","Pet","Recovery"];
 let chars = {}, selected = null, since = 0, tab = "team", bodyKey = "", headKey = "", listKey = "", addon = {}, addonKey = "";
@@ -302,7 +318,7 @@ function setView(v) { viewMode = v; try { localStorage.setItem("vg.view", v); } 
 const ENFEEBLERS = { RDM: true, BLM: true, SCH: true, BRD: true, GEO: true };     // (their Enfeebles tab stays in Simple view)
 function viewTabs(all, p) {
   if (viewMode !== "simple") return all;
-  return all.filter(t => !(SIMPLE_HIDE[t.id] && !(t.id === "debuffs" && ENFEEBLERS[(p || {}).job]))
+  return all.filter(t => !(SIMPLE_HIDE[t.id] && !(t.id === "debuffs" && (ENFEEBLERS[(p || {}).job] || ((p || {}).menu || {}).can_burst)))
     && !(t.id === "heal" && t.label === "Recovery"));
 }
 function setTab(t) { tab = t; try { localStorage.setItem("vg.tab", t); } catch (e) {} bodyKey = headKey = ""; render(); if (t === "farm") radarPoll(); if (t === "chat") chatPoll(); }
@@ -332,7 +348,7 @@ function tabsFor(p) {
   if (m.can_cure || m.can_raise || arr(m.cleanse).length) t.push({id: "heal", label: "Healing & MP"});
   else t.push({id: "heal", label: "Recovery"});
   if (arr(m.party_buffs).length || arr(m.self_buffs).length) t.push({id: "buffs", label: "Buffs", n: arr(cfg.buffs).length});
-  if (arr(m.debuffs).length || m.can_dispel || arr(m.sleeps).length) t.push({id: "debuffs", label: "Enfeebles", n: arr(cfg.debuffs).length});
+  if (arr(m.debuffs).length || m.can_dispel || arr(m.sleeps).length || m.can_burst) t.push({id: "debuffs", label: m.can_burst ? "Enfeebles / burst" : "Enfeebles", n: arr(cfg.debuffs).length});
   if (arr(m.songs).length) t.push({id: "songs", label: "Songs", n: arr(cfg.songs).length});
   if (arr(m.indi).length || arr(m.geo).length) t.push({id: "geo", label: "Geomancy"});
   if ((cfg.strat_info || {}).max > 0) t.push({id: "strat", label: "Stratagems"});
@@ -488,6 +504,14 @@ function jobTab(c, p) {
     <div class="ef" style="min-height:0"><div class="ef-body">${efBattles(p, x, known, tgtNames, FIGHT_LISTS, true)}</div></div></div>`;
   return base.replace(/<\/div>\s*$/, box + "</div>");
 }
+// Follow / assist choices (his request 2026-12-13: "add other party members that are not using vanguard"): the
+// Vanguard characters, then everyone else in the party (and the one picked now, if they've left the party)
+function leaderOptions(p, others, cur) {
+  const seen = new Set(others.map(lc).concat([lc(selected)]));
+  const extra = [];
+  arr(p.party).concat(cur ? [cur] : []).forEach(n => { if (n && !seen.has(lc(n))) { seen.add(lc(n)); extra.push(n); } });
+  return [{v: "", l: "Nobody (I lead)"}].concat(others.map(n => ({v: n, l: n})), extra.map(n => ({v: n, l: `${n} (party, no Vanguard)`})));
+}
 function jobTabBase(c, p) {
   const s = c.snapshot || {};
   const others = Object.keys(chars).filter(n => n !== selected).sort();
@@ -515,7 +539,7 @@ function jobTabBase(c, p) {
           </div>
           <div class="hint" style="margin-top:4px">Used in turn instead of the weapon skill above - each at 1000 TP or more, 4 s or more apart, from melee range (22' for a ranged weapon skill). A new mob, or 20 s without the next one, starts it over. Without Repeat it stops at the end and the weapon skill above is used again. Saved per job.</div></div>`;
       })()}
-      <label class="field">Follow / assist ${sel("leader ", [{v: "", l: "Nobody (I lead)"}].concat(others.map(n => ({v: n, l: n}))), s.leader || "", "none")}</label>
+      <label class="field" title="Any party member can be followed / assisted, also one that doesn't run Vanguard (it follows them and attacks what they attack, from the game's own data)">Follow / assist ${sel("leader ", leaderOptions(p, others, s.leader || ""), s.leader || "", "none")}</label>
       ${moveSpeedField(((p.config || {}).extra) || {})}
     </div>
     ${assistBox(s, p)}
@@ -705,6 +729,10 @@ function jobExtras(p) {
         <button onclick="(function(){const n=document.getElementById('schElName').value.trim().replace(/[,:]/g,'');if(!n)return;const e=document.getElementById('schElEl').value;send('set mages.elements ' + '${esc(els.join(","))}'.split(',').filter(Boolean).concat([n + ':' + e]).join(','));})()">Add</button></div></div>
     <div class="hint" style="margin-top:6px">As healer it uses Accession + Regen for the party, Perpetuance + Regen V on the leader and Aurorastorm II by itself.</div></div>`);
   }
+  // Beastmaster (2026-12-17, a player's ask): which jug Call Beast / Bestial Loyalty use; the pet's moves are "Pet move 1-4"
+  if (job === "BST") out.push(`<div class="box"><h3>Beastmaster</h3><div class="row" style="align-items:flex-end">
+    <label class="field" title="Vanguard puts this jug in the ammo slot right before Call Beast / Bestial Loyalty. 'The one equipped' = as before.">Pet to call ${sel("set bst.jug ", withCur([{v: "", l: "the jug equipped"}].concat(arr(x.bst_jugs).map(n => ({v: n, l: n}))), x.bst_jug || "", v => v), x.bst_jug || "")}</label></div>
+    <div class="hint">Pet moves: tick "Pet move 1" to "Pet move 4" in the list above (the numbers follow the game's Ready menu for the pet that's out). Used while the pet fights, when enough Ready charges are up.</div></div>`);
   if (job === "COR") out.push(`<div class="box"><h3>Corsair</h3><div class="row" style="align-items:flex-end">
     <label class="field">Rolls ${sel("rolls ", [{v: "", l: "— pick a set —"}, {v: "melee", l: "Melee: Samurai + Chaos"}, {v: "magic", l: "Magic: Wizard's + Warlock's"},
       {v: "accuracy", l: "Accuracy: Hunter's + Chaos"}, {v: "tank", l: "Tank: Fighter's + Samurai"}, {v: "crit", l: "Crit: Rogue's + Chaos"},
@@ -883,6 +911,81 @@ function sortieBox() {
       ? `<div class="checks" style="margin-top:6px">${chk("In-game overlay: the 8 roaming NMs (where, defeated)", !!r.sortie_map, "__all sortiemap on", "__all sortiemap off", "A small box in the game, only in Sortie: each sector's roaming NM - distance, direction and HP when in view or tracked in widescan, 'in widescan' when listed, grey when defeated. Drag it where you like. //vg sortiemap on|off. Default: on.")}</div>` : ""; })()}</div>`;
 }
 
+// ---------- first-run wizard and Simple-view basics (Phase 2 item 2.10, ease of use) ----------
+var LOAD_LINE = "//lua load vanguard";
+const onlineNames = () => Object.keys(chars).sort().filter(n => chars[n].online);
+function copyLoadLine() {
+  try { navigator.clipboard.writeText(LOAD_LINE); } catch (e) {}
+  const b = $("wizcopy"); if (b) b.textContent = "Copied";
+}
+// Asks one character that already runs Vanguard to load it in the other game windows (//vg loadothers, which types
+// "send @others lua load vanguard" there: a normal Windower command through the Send addon, no packets).
+function loadOthers() {
+  const on = onlineNames(), L = leaderName(), from = on.includes(L) ? L : on[0];
+  if (!from) { alert("No character runs Vanguard yet. Type " + LOAD_LINE + " in one game window first."); return; }
+  post(from, "loadothers");
+}
+function loadOthersRow() {
+  if (!onlineNames().length) return "";
+  return `<div class="row" style="margin-top:6px;align-items:center;gap:8px"><button onclick="loadOthers()"
+      title="Types 'send @others lua load vanguard' in one game window (needs the Send addon in every window)">Load Vanguard on my other characters</button>
+    <span class="hint">A character missing on the left? Or type <b>${LOAD_LINE}</b> in its game window.</span></div>`;
+}
+// /api/leader tells the others to follow n but leaves n's own leader alone, so clear it first: otherwise a former
+// follower picked as the new leader keeps following the old leader and the two follow each other in a circle.
+function setLeader(n) { if (!n) return; post(n, "leader none"); fetch("/api/leader?name=" + encodeURIComponent(n)); }
+var wizKey = "";   // (var: render may run before this line)
+function wizardHtml() {
+  const names = Object.keys(chars), on = onlineNames(), a = addon || {};
+  if (!on.length) return `<div class="box"><h3>Getting started</h3>
+    <div>${names.length ? "None of your characters is connected right now." : "No character is connected yet."} Three steps:</div>
+    <ol>
+      <li>Start the game with Windower and log in.</li>
+      <li>In the game's chat line type exactly <code>${LOAD_LINE}</code> <button id="wizcopy" onclick="copyLoadLine()">Copy</button>
+        <span class="hint">(once per game window; your characters show up on the left a few seconds later)</span></li>
+      <li>Once one character shows up, the Team tab has a button that loads Vanguard on your other characters.</li>
+    </ol>
+    ${!a.bundled && a.found && a.installed && !a.autoload ? `<div class="row" style="margin-top:6px;align-items:center;gap:8px"><button onclick="addonDo('autoload')">Load it at game start</button>
+      <span class="hint">Then you never have to type the line again.</span></div>` : ""}
+  </div>`;
+  let solo = "";
+  try { solo = localStorage.getItem("vg.wizard.solo") || ""; } catch (e) {}
+  if (on.length === 1 && solo !== "hide") return `<div class="box"><h3>Getting started</h3>
+    <div class="row" style="align-items:center;gap:8px"><span><b>${esc(on[0])}</b> runs Vanguard. Playing more characters?</span>
+      <button class="primary" onclick="loadOthers()" title="Types 'send @others lua load vanguard' in ${esc(on[0])}'s game window (needs the Send addon in every window)">Load Vanguard on my other characters</button>
+      <button onclick="try{localStorage.setItem('vg.wizard.solo','hide')}catch(e){};wizKey='';renderWizard()" title="Hide this box (the same button stays in the Team tab's Party box)">I play only one</button></div>
+    <div class="hint" style="margin-top:4px">Nothing happens? Type <b>${LOAD_LINE}</b> in each of the other game windows. Then click the character you play and <b>Set up party</b>.</div>
+  </div>`;
+  return "";
+}
+function renderWizard() {
+  const w = $("wizard"); if (!w) return;
+  const h = wizardHtml();
+  if (h === wizKey) return;
+  wizKey = h; w.innerHTML = h;
+}
+// The Team tab's first box in Simple view: on/off, leader and follow, role, farming start / stop.
+function basicsBox(c, p) {
+  const s = (c || {}).snapshot || {}, mods = (p.config || {}).modules || s.modules || {}, L = leaderName();
+  const names = Object.keys(chars).sort(), roles = arr(p.roles);
+  const farming = !!mods.farm && s.enabled, paused = !!mods.farm && !s.enabled && ((s.farm || {}).run || {}).paused;
+  const farmBtns = paused ? `<button class="go" onclick="send('farming resume')">Resume farming</button><button class="stop" onclick="send('farming stop')">Stop farming</button>`
+    : farming ? `<button class="stop" onclick="send('farming stop')">Stop farming</button>`
+    : `<button class="go" onclick="send('farming quick')" title="Farms the most common unclaimed mob within 30 yalms, with the camp where you stand">Farm what's here</button>`;
+  return `<div class="box"><h3>Basics for ${esc(selected || "")}</h3>
+    <div class="row" style="flex-wrap:wrap;gap:8px 18px;align-items:center">
+      <span>Vanguard is <b>${s.enabled ? "on" : "off"}</b> <button class="${s.enabled ? "stop" : "go"}" onclick="send('${s.enabled ? "off" : "on"}')">${s.enabled ? "Turn off" : "Turn on"}</button></span>
+      <label class="field" title="The character you play. The others follow it and fight what it fights.">Leader
+        <select onchange="setLeader(this.value)">${names.map(n => opt(n, n, L)).join("")}</select></label>
+      ${selected && selected !== L ? chk(`Follow ${L}`, !!mods.follow, "follow on", "follow off", "Stay close to the leader between fights.")
+        : `<span class="hint">${esc(selected || "")} leads; the others follow.</span>`}
+      ${roles.length ? `<label class="field" title="What this job does in the party. Each role ticks the recommended actions for it.">Role ${sel("role ", roles.map(r => ({v: r.id, l: r.label})), p.role)}</label>` : ""}
+    </div>
+    <div class="row" style="margin-top:8px;align-items:center;gap:8px"><b>Farming</b> ${farmBtns}
+      <button onclick="setTab('farm')">Farming tab</button></div>
+  </div>`;
+}
+
 function teamTab(c, p) {
   const L = leaderName(), ls = (chars[L] || {}).snapshot || {}, x = (p.config || {}).extra || {}, alts = x.alts || {};
   const anyHold = Object.values(chars).some(ch => (ch.snapshot || {}).hold);
@@ -891,8 +994,35 @@ function teamTab(c, p) {
   const def = Object.values(chars).map(ch => (ch.snapshot || {}).defense).find(d => d && d !== "off") || "off";
   const altChk = (label, key) => chk(label, alts[key], `__all ${key === "mount" ? "mountsync" : key} on`, `__all ${key === "mount" ? "mountsync" : key} off`);
   const setups = arr(x.setups);
-  return `<div class="stack">
+  // Phase 2 item 2.10 (ease of use): Party and Movement come first, in both views
+  const partyMove = `<div class="cols">
+      <div class="box"><h3>Party</h3><div class="btns">
+        <button class="primary" onclick="setupParty()">Set up party (${esc(selected || "")} leads)</button>
+        <button onclick="lead('party')" title="Invites every character running Vanguard">Invite everyone</button></div>
+        ${chk("Accept party invites by themselves (everyone)", x.accept, "__all party accept on", "__all party accept off")}
+        ${loadOthersRow()}
+      </div>
+      <div class="box"><h3>Movement</h3><div class="btns">
+        <button class="${anyHold ? "on" : ""}" onclick="move('${anyHold ? "come" : "hold"}')">${anyHold ? "Come (stop holding)" : "Hold here"}</button>
+        <button class="${anyCamp ? "on" : ""}" onclick="move('camp ${anyCamp ? "off" : ""}')">${anyCamp ? "Camp off" : "Camp here"}</button>
+        <button class="stop ${anyRetreat ? "on" : ""}" onclick="move('${anyRetreat ? "come" : "retreat"}')" title="${anyRetreat ? "Retreating: click to follow again" : "Stop fighting and come back to the leader"}">${anyRetreat ? "Stop retreating" : "Retreat"}</button></div>
+        <div class="row" style="margin-top:6px"><label class="field">Formation (everyone) ${sel("__all formation ", [{v: "spread", l: "Spread behind the leader"}, {v: "line", l: "Single file"}, {v: "off", l: "Plain follow"}], x.formation || "spread")}</label></div>
+      </div>
+    </div>`;
+  // Simple view: only the basics a new player needs (on/off, leader and follow, role, farming start/stop), Party and
+  // Movement, and the boxes that only show up when they matter (Sortie, Enemy, the party board). Full view: everything.
+  if (viewMode === "simple") return `<div class="stack" data-view="simple">
+    ${basicsBox(c, p)}
+    ${partyMove}
+    ${sortieBox()}
+    ${foeBox()}
+    ${boardBox()}
+    <div class="hint">More on this tab in Full view: Team setups, Gear, Fighting, Helpers, stop timer, stats, quick actions and more.
+      <button style="margin-left:6px" onclick="setView('full')">Show all options</button></div>
+  </div>`;
+  return `<div class="stack" data-view="full">
     <div class="hint">Orders go to the leader (<b>${esc(L || "nobody yet")}</b>), who passes them to everyone. Switches marked "everyone" are set on every character.</div>
+    ${partyMove}
     ${sortieBox()}
     ${foeBox()}
     ${boardBox()}
@@ -908,17 +1038,6 @@ function teamTab(c, p) {
     ${homeBox()}
     ${quickBox()}
     <div class="cols">
-      <div class="box"><h3>Party</h3><div class="btns">
-        <button class="primary" onclick="setupParty()">Set up party (${esc(selected || "")} leads)</button>
-        <button onclick="lead('party')" title="Invites every character running Vanguard">Invite everyone</button></div>
-        ${chk("Accept party invites by themselves (everyone)", x.accept, "__all party accept on", "__all party accept off")}
-      </div>
-      <div class="box"><h3>Movement</h3><div class="btns">
-        <button class="${anyHold ? "on" : ""}" onclick="move('${anyHold ? "come" : "hold"}')">${anyHold ? "Come (stop holding)" : "Hold here"}</button>
-        <button class="${anyCamp ? "on" : ""}" onclick="move('camp ${anyCamp ? "off" : ""}')">${anyCamp ? "Camp off" : "Camp here"}</button>
-        <button class="stop ${anyRetreat ? "on" : ""}" onclick="move('${anyRetreat ? "come" : "retreat"}')" title="${anyRetreat ? "Retreating: click to follow again" : "Stop fighting and come back to the leader"}">${anyRetreat ? "Stop retreating" : "Retreat"}</button></div>
-        <div class="row" style="margin-top:6px"><label class="field">Formation (everyone) ${sel("__all formation ", [{v: "spread", l: "Spread behind the leader"}, {v: "line", l: "Single file"}, {v: "off", l: "Plain follow"}], x.formation || "spread")}</label></div>
-      </div>
       <div class="box"><h3>Gear (GearSwap)</h3><div class="btns">
         ${["off", "physical", "magical"].map(m => `<button class="${def === m ? "on" : ""}" onclick="lead('defense ${m}')">${cap(m === "off" ? "normal" : m)}</button>`).join("")}</div>
         ${chk("Defense set by itself under 40% HP (everyone)", x.gear_auto, "__all set gear.auto true", "__all set gear.auto false")}
@@ -1594,7 +1713,7 @@ function appTab() {
       <button onclick="fetch('/api/open-settings')">Open settings folder</button>
     </div>
     ${chk("Install, update and reload the addon by itself", a.auto, "__app auto 1", "__app auto 0")}
-    <div class="hint">The app checks GitHub when it starts and every 6 hours; a newer version installs itself and restarts the app. Your settings are never touched.</div>
+    <div class="hint">The app checks GitHub when it starts and every hour; a newer version installs itself and restarts the app. Your settings are never touched.</div>
   </div></div>`;
 }
 async function addonDo(what, extra = "") {
@@ -1831,6 +1950,7 @@ function debuffsTab(p) {
     <div class="master">
       ${arr(m.debuffs).length ? modChk("Enfeeble the battle target", mods, "debuff") : ""}
       ${m.can_dispel ? modChk("Dispel when the mob buffs itself", mods, "dispel") : ""}
+      ${m.can_burst ? modChk("Magic burst into skillchains", mods, "burst") : ""}
     </div>
     ${arr(m.debuffs).length ? `<div class="box"><h3>Land these on each new mob</h3><div class="checks">
       ${arr(m.debuffs).map(sp => chk(sp, on.includes(lc(sp)), `menu debuff on ${sp}`, `menu debuff off ${sp}`)).join("")}
@@ -2595,8 +2715,12 @@ function efSettings(x) {
       ${efSlider("Melee Distance", "set assist.melee_range ", x.melee_range ?? 3, 1, 10, 0.5)}
       ${efSlider("Wander Distance", "set farm.range ", x.farm_range ?? 17, 1, 100, 1)}
       ${efSlider("Global Cooldown", "set farm.gcd ", x.farm_gcd ?? 1000, 0, 5000, 100, " ms")}
-      <div><label class="chk off" title="Needs the map from memory - Vanguard doesn't do that"><input type="checkbox" disabled><span>Avoid Objects</span></label></div>
-      <button onclick="['set farm.engage true','set farm.approach true','set farm.detect 17','set farm.height 5','set assist.melee_range 3','set farm.range 17','set farm.gcd 1000','set trusts.party_size 5'].forEach(c=>send(c))">Restore Defaults</button>`)}`;
+      <div>${chk("Avoid Objects", x.farm_avoid !== false, "set farm.avoid true", "set farm.avoid false",
+        "On: stuck on a rock, box or wall for 2 seconds, the character walks around it (one side, then the other, then backs out). Off: it just keeps trying the straight way.")}</div>
+      <div>${chk("Learn Paths", x.farm_learn !== false, "set farm.learn true", "set farm.learn false",
+        "On: once it has got round something, it remembers the way round for that spot, and next time walks that way first instead of running into it again. Shared between your characters (after a reload).")}
+        <button title="Forget the ways round learned in the zone this character is in (all characters: use it on each)" onclick="send('paths clear')">Forget This Zone</button></div>
+      <button onclick="['set farm.engage true','set farm.approach true','set farm.detect 17','set farm.height 5','set assist.melee_range 3','set farm.range 17','set farm.gcd 1000','set trusts.party_size 5','set farm.avoid true','set farm.learn true'].forEach(c=>send(c))">Restore Defaults</button>`)}`;
 }
 
 let farmLogLines = [];
@@ -3323,6 +3447,7 @@ function render() {
   const names = Object.keys(chars).sort();
   if (names.length && !selected) selected = names[0];
   renderList();
+  renderWizard();
   renderPanel();
   renderCooldowns();
   renderPlanner();

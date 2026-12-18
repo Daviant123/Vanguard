@@ -1,0 +1,2 @@
+5a4ac619c8c963d7f398bfa22e6d1741788203dce3f5d2dacbf4cb13f9614d09  Vanguard Control.exe
+ed7fff7c72d87eee074be5d2b84dce60e5264c74e36bb10c9ac5d358d5ffccfb  vanguard-control-linux

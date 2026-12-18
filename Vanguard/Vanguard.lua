@@ -1,6 +1,6 @@
 _addon.name = 'Vanguard'
 _addon.author = 'Daviant'
-_addon.version = '1.7.0'
+_addon.version = '1.9.3'
 _addon.commands = {'vanguard', 'vg'}
 
 --[[
@@ -42,6 +42,9 @@ local combat = require('vg_combat')
 local team = require('vg_team')
 local share = require('vg_share')
 local safety = require('vg_safety')
+local paths = require('vg_paths')
+local zonelines = require('vg_zonelines')
+local nav = require('vg_nav')              -- walking by the map (Phase 2 2.2: StoryQuest's maps, one zone at a time)
 local store = require('vg_store')
 local mages = require('vg_mages')
 local dancer = require('vg_dancer')
@@ -125,6 +128,10 @@ local defaults = {
                -- on_engage (1.2.0, audit 2.7; vg_combat): used once per new mob right after this character engages:
                -- a command ('input /ra <t>'), or a spell / ability name. Farming with a pull: farm.pull_cmd wins.
                on_engage = '',
+               -- leaders (2.7, vg_combat): backup leaders to assist, in order, when the leader is KO or gone 5 s+
+               -- ('CharB,CharC'; back to the leader when he returns). fast = skip /assist when already on his
+               -- mob, attack the moment /assist answers, end the wait once engaged (false: /assist; wait 1.2; /attack)
+               leaders = '', fast = true,
                -- hate_spell (1.3.0, CurePlease audit 2.8; vg_support): once per new battle target, when the leader
                -- engages it, this spell on <bt> so a healer standing back is on the mob's hate list ('' = off);
                -- hate_on = a member name: the spell goes on that member instead (a buff, CurePlease's party mode)
@@ -153,7 +160,11 @@ local defaults = {
              -- prime_wake (1.4.0, Maru-gun audit 2.1; '' = off): asleep, equip a stage 1 / 2 Prime weapon - its HP drain
              -- breaks Sleep. 'auto' = the job's own (WHM / GEO Prime Maul, RDM Prime Sword, SCH Prime Staff, BRD Prime
              -- Horn, or their stage 2), or a weapon's name. GearSwap is told to leave that slot alone until awake.
-             prime_wake = '' },
+             prime_wake = '',
+             -- Phase 2 (2.5 / 2.6, vg_heal): panic_count members under panic_hpp % = an emergency (Benediction when at
+             -- least benediction_min are low - 0 = never -, then Divine Seal + Curaga); raise_safe = no raising while a
+             -- monster is on me or fights next to the body; when I'm hit: ask_provoke (the tank Provokes it), step_back
+             panic_count = 3, panic_hpp = 30, benediction_min = 3, raise_safe = true, ask_provoke = true, step_back = true },
     cure_learn = {},                      -- vg_cure: per job, "Cure IV=912;Cure V=1180" (what each healed in the game)
     charm = { on = false },               -- vg_charm: sleep a charmed party member (Enfeebles tab)
     charm_sleeps = {},                    -- vg_charm: per job, the sleeps to use in order, "Sleep II,Repose" ('-' = none)
@@ -172,9 +183,14 @@ local defaults = {
     -- devotion_mpp, as before); devotion_engaged = Devotion only while the party fights; sub_skip_refresh = don't start
     -- charging Sublimation while my own Refresh is up, unless my MP is under sublimation_mpp (off = as before)
     mana = { sublimation = true, sublimation_mpp = 70, convert_mpp = 15, reserve = 0, devotion_mpp = 0,   -- devotion: WHM, 0 = off
-             devotion_to = '', devotion_engaged = false, sub_skip_refresh = false },
+             devotion_to = '', devotion_engaged = false, sub_skip_refresh = false,
+             -- plan_mpp (Phase 2, 2.5): MP is topped up before it runs low - under this MP% Convert goes (HP over
+             -- 80 %; convert_mpp 0 = never) - never during an emergency (vg_heal's panic: no Convert, MP items or new
+             -- Sublimation charge then). MP items keep their own items.temp_mp.
+             plan_mpp = 40 },
     -- White Mage (1.3.0, audit 2.2): afflatus = the stance kept up, solace | misery (one at a time; solace = as before)
     whm = { afflatus = 'solace' },
+    bst = { jug = '' },                   -- Beastmaster: the jug for Call Beast / Bestial Loyalty ('' = the one equipped)
     -- Summon trusts (spell names) until the party has party_size members.
     trusts = { list = '', party_size = 5 },
     -- Farming: target names (partial match), ignore list, claim filter (unclaimed|party|any),
@@ -189,6 +205,9 @@ local defaults = {
              follow = '', follow_dist = 5,
              ws_use = 'list',   -- Battles: 'list' = the Weaponskill list, 'chain' = AutoSkillchain's chain wins while farming
              height = 5, approach = true, pull_cmd = '', route = '', loop = true,
+             learn = true,                -- Learn paths (1.7.5): remember the way round what it got stuck on (vg_paths)
+             avoid = true,                -- Avoid Objects (1.7.3): stuck on a rock / box / wall -> walk around it (vg_safety)
+             nav = true, nav_dir = '',    -- walk by the map (vg_nav, Phase 2 2.2); nav_dir '' = StoryQuest's data/mesh folder
              mode = 'list', area = 'camp', camp = '', camp_zone = 0, back_to_camp = true,
              wait_party = true, wait_hp = 70, wait_mp = 40, wait_near = 20, stop_full = true, stop_kills = 0,
              item = '', item_goal = 0,     -- farming for an item: stop when item_goal of it are in the inventory
@@ -235,6 +254,9 @@ local defaults = {
                  'Lightning:Thunder V|Thunder IV|Thunder III,Water:Water V|Water IV|Water III,' ..
                  'Light:Banish III|Banish II,Dark:Aspir III|Aspir II|Drain',
         window = 8,
+        -- more than one burst per skillchain (2.8): a spell must fit the time left - its cast time less Fast Cast
+        -- (fast_cast %; 0 = what our own casts showed) plus margin s
+        fast_cast = 0, margin = 0.5,
     },
     -- nitro: Nightingale + Troubadour (+ Marcato) then all songs; pianissimo = "Song>Name|Name,..." single-target songs
     -- Bard (vg_bard, after the Singer addon): slots 0 = from the instrument owned; dummy = up to 2 dummy songs;
@@ -275,12 +297,12 @@ local defaults = {
     sortie_map = { on = true, x = 20, y = 420 },   -- the Sortie overlay (vg_sortiemap, 1.5.1): only in Sortie
     keys = false,                         -- //vg keys on: Ctrl+F1..F6 hotkeys for alt orders
     setups = {},                          -- //vg setup save|load <name>: named team setups
-    share = { emergency = 35 },           -- other healers still cure a member below this HP%
+    share = { emergency = 35, provoke = true },   -- emergency: other healers still cure a member below this HP%; provoke: the tank answers a healer's Provoke call (2.6)
     -- GearSwap commands for //vg defense (Mote-style files) and auto-defense under 40% HP
     gear = { physical = 'gs c set DefenseMode Physical', magical = 'gs c set DefenseMode Magical',
              off = 'gs c reset DefenseMode', auto = false },
     away = { minutes = 20 },              -- alts pause when the leader hasn't moved for this long (0 = off)
-    alerts = { hp = 30, mp = 10, far = 30, idle = 15, sound = '', ['repeat'] = 60 },
+    alerts = { hp = 30, mp = 10, far = 30, idle = 15, sound = '', ['repeat'] = 60, heal_hp = 50 },   -- (heal_hp: the healer alarm)
     mount = { name = 'Raptor' },
     upkeep = { food = '', reraise = '' },
     -- WHM / RDM / SCH know-how from the job guides (vg_mages): AoE -na, bar spells, Saboteur / Stymie,
@@ -319,7 +341,7 @@ local defaults = {
               rapture = '', rapture_hp = 0, altruism = '', tranquility = '',
               parsimony = '', parsimony_mp = 30, alacrity = '', manifestation = '', ebullience = '',
               focalization = '', equanimity = '' },
-    mages = { aoe_na = true, bar = '', bar_status = '', pld = false, saboteur = true, stymie = true,
+    mages = { aoe_na = true, aoe_na_hpp = 60, bar = '', bar_status = '', pld = false, saboteur = true, stymie = true,
               sleep = false, sleep_skip = '', accession = true, perpetuance = true, immanence = true,
               chain = 'liquefaction', chain_every = 40,
               -- Sortie round 2026-11-25: chain_steps 2-5, chain_healer (healer role makes chains too), helix_close / helix_tier
@@ -553,6 +575,7 @@ local function cast(spell, target, why)
     windower.send_command(('input /ma "%s" %s'):format(spell.en, target))
     state.last_ja = nil                    -- (a refusal message from now on is this spell's, not an ability's)
     state.last_ma = { key = 'ma:' .. spell.en .. ':' .. target, at = now() }     -- (until the cast begins: a refusal gives the wait back, ma_refused)
+    if spell.en:find('^Cur') or spell.en:find('Waltz') then state.last_cure_at = now() end   -- (the healer alarm, vg_alts)
     -- stand still until the game says the cast began (then for its cast time) - 1.5 s if it never does (refused)
     state.casting_until = math.max(state.casting_until or 0, now() + 1.5)
     state.busy_until = now() + (spell.cast_time or 2) + (tonumber(settings.cast.tail) or 3)   -- (cast.tail, audit 1.4)
@@ -749,10 +772,32 @@ local function run_toward(me, mob)
     -- (the enfeebler's "stay put", enfeebler.stay, is the same: it casts from where it stands)
     if settings.farm.stay or (settings.enfeebler.on and settings.enfeebler.stay) then stop_running() return false end
     if casting() then stop_running() return false end                 -- (a spell / song in progress: stand still)
+    if safety.resting() then stop_running() return false end          -- (1.7.6: no way round found - standing a moment)
+    -- 1.7.1: going around something in the way (vg_safety's stuck detour): that way first, for every walk
+    local dt = safety.detour()
+    if dt then
+        -- 1.7.7 (his report 2026-12-12: a detour ran CharB into Waughroon Shrine): never towards a known zone exit
+        -- (unless the walk's goal is at that exit: following the leader through it)
+        local sx, sy = zonelines.steer(me, dt[1], dt[2], mob)
+        if not sx then stop_running() return false end
+        windower.ffxi.run(sx, sy)
+        state.running = true
+        return true
+    end
+    -- Phase 2 2.2: a map of this zone (vg_nav): run at the next corner of the way round walls, not straight into them
+    -- (no map: nil, straight as before). The zone exit check below still gets the walk's real goal.
+    local goal = mob
+    local wp = nav.next_point(me, mob)
+    if wp then mob = wp end
+    -- 1.7.5: a spot it got stuck at before lies ahead on this line: the learned way round first (vg_paths)
+    local via = paths.via(me, mob)
+    if via then mob = via end
     local dx, dy = mob.x - me.x, mob.y - me.y
     local len = math.sqrt(dx * dx + dy * dy)
     if len < 0.01 then return end
-    local ux, uy = dx / len, dy / len
+    -- (1.7.7: slides past a known zone exit; Phase 1: on every walk, not just farming - but not the exit its goal is at)
+    local ux, uy = zonelines.steer(me, dx / len, dy / len, goal)
+    if not ux then stop_running() return false end
     state.run_by = in_move and 'move' or 'other'
     -- fast passes: the same way as already running (under ~2 degrees off) is not sent again - at least once a decision
     -- pass (tick) it still is, as before, so a run the game dropped is picked up again
@@ -781,13 +826,20 @@ local function do_movement(player)
     local me = windower.ffxi.get_mob_by_target('me')
     if not me then return end
     if support.hover_tick() then return end          -- a Ranger's Hover Shot side step (vg_support): it owns the walk
+    if mirror.walking() then return end              -- menu mirroring is walking us to an NPC (vg_mirror): it owns the walk
     -- bringing a mob back to camp comes first (abilities wait until it's there)
     state.farm_bringing = nil
     if player.status == 1 and settings.modules.farm and settings.farm.pull_back and not state.hold then
         local t = windower.ffxi.get_mob_by_target('t')
         if t and t.hpp > 0 and party.pull_to_camp(player, me, t) then state.farm_bringing = t.id return end
     end
-    if busy() then stop_running() return end
+    if busy() then
+        -- 1.7.2: walking a farming route, the wait after an ability / weapon skill / spell doesn't stop the run (it ran
+        -- in short bursts); casting itself still stands still (run_toward refuses while casting)
+        if not fast_pass and not casting() and not state.hold and farm.steer(player) then return end
+        if not (state.running and state.run_by == 'other' and state.route_moving and not casting()) then stop_running() end
+        return
+    end
     if state.hold then stop_running() return end
     if safety.unstick() then state.run_by = 'move' return end
 
@@ -902,1031 +954,30 @@ end
 ------------------------------------------------------------------------
 -- Assist / engage
 ------------------------------------------------------------------------
--- The mob the leader is fighting: engaged on it - or (assist.on_claim) not engaged but with a monster targeted that
--- the party has claimed (a leader who pulls with a spell or a ranged attack, a mage who never engages).
-local function leader_target(player)
-    local l = leader_mob(player)
-    if not l or not l.target_index or l.target_index == 0 then return nil end
-    if l.status ~= 1 and not (settings.assist.on_claim and l.status == 0) then return nil end
-    local lt = windower.ffxi.get_mob_by_index(l.target_index)
-    if not lt or (lt.hpp or 0) == 0 or lt.valid_target == false then return nil end
-    if l.status ~= 1 then
-        if not lt.is_npc or lt.spawn_type ~= 16 or not lt.claim_id or lt.claim_id == 0 then return nil end
-        local mine = util.alliance_ids()[lt.claim_id] == true       -- (claimed by my party or the alliance)
-        if not mine and lt.claim_id ~= l.id then return nil end
-    end
-    return lt
-end
-
-local function do_assist(player)
-    if not settings.modules.assist or not settings.assist.engage or state.hold or state.retreat then return false end
-    if settings.modules.farm then return false end              -- the farmer picks its own mobs
-    local lt = leader_target(player)
-    if not lt then state.assist_seen = nil return false end
-    if util.dist(lt) > settings.assist.engage_range then return false end
-    if player.status == 0 then
-        -- "wait N seconds" / "only once it is at or under N % HP": let the leader get its attention first
-        local seen = state.assist_seen
-        if not seen or seen.id ~= lt.id then seen = { id = lt.id, t = now() } state.assist_seen = seen end
-        if now() - seen.t < (tonumber(settings.assist.delay) or 0) then return false end
-        if (lt.hpp or 100) > (tonumber(settings.assist.below_hp) or 100) then return false end
-    end
-    -- the leader is bringing it back to camp: wait there for it
-    if player.status == 0 and party.mob_far_from_camp(lt) then return false end
-
-    if player.status == 0 then
-        if recently('engage', 4) then return false end
-        mark('engage')
-        windower.send_command(('input /assist %s; wait 1.2; input /attack <t>'):format(settings.leader))
-        state.busy_until = now() + 2
-        log('Engaging ' .. lt.name)
-        return true
-    elseif player.status == 1 then
-        local t = windower.ffxi.get_mob_by_target('t')
-        if settings.assist.switch ~= false and (not t or t.id ~= lt.id) and not recently('switch', 4) then
-            mark('switch')
-            windower.send_command(('input /assist %s'):format(settings.leader))
-            state.busy_until = now() + 1.5
-            log('Switching to ' .. lt.name)
-            return true
-        end
-    end
-    return false
-end
+-- (vg_combat since Phase 2, item 2.7: combat.assist - skips /assist when already on the leader's mob, ends the wait
+-- once engaged, learns this character's lag - and the backup leader list, assist.leaders.)
 
 ------------------------------------------------------------------------
--- Healing, raising, status removal
+-- The decisions live in their own files since Phase 2 (2.1): Windower's LuaJIT refuses a function with more than 200
+-- local names or 60 upvalues, and this file's main chunk (193) and tick (55) were close to both - 1.4.0 did not load
+-- in game. Each decision there runs under its own error guard (vg_guard): an error is reported and that one area
+-- rests for a while after repeated errors, while the rest of the pass carries on.
 ------------------------------------------------------------------------
-local cure_tiers = {
-    {'Cure VI', 1300}, {'Cure V', 1000}, {'Cure IV', 650},
-    {'Cure III', 350}, {'Cure II', 170}, {'Cure', 70},
-}
-local curaga_tiers = {'Curaga V', 'Curaga IV', 'Curaga III', 'Curaga II', 'Curaga'}
-local raise_tiers = {'Arise', 'Raise III', 'Raise II', 'Raise'}
+require('vg_guard').init({ log = log })
+-- healing, raising, ailments (-na, items), waking with a Prime weapon, MP items, Scavenge
+local heal = require('vg_heal')
+heal.init(settings, state, { log = log, recently = recently, mark = mark, unseen = unseen, cast = cast,
+    use_ja = use_ja, out_of_reach = out_of_reach, try_cast = try_cast, silenced = silenced, amnesia = amnesia,
+    alliance_members = alliance_members, party_members = party_members, buffs_of = buffs_of,
+    run_toward = run_toward, stop_running = stop_running })
 
-local status_cures = {
-    {'petrification', 'Stona'}, {'doom', 'Cursna'}, {'paralysis', 'Paralyna'},
-    {'silence', 'Silena'}, {'curse', 'Cursna'}, {'plague', 'Viruna'},
-    {'disease', 'Viruna'}, {'blindness', 'Blindna'}, {'poison', 'Poisona'},
-    {'slow', 'Erase'}, {'weight', 'Erase'}, {'bind', 'Erase'}, {'Addle', 'Erase'},
-    {'Elegy', 'Erase'}, {'Requiem', 'Erase'}, {'Threnody', 'Erase'}, {'Helix', 'Erase'},
-    {'Bio', 'Erase'}, {'Dia', 'Erase'}, {'Flash', 'Erase'}, {'Burn', 'Erase'}, {'Frost', 'Erase'},
-    {'Choke', 'Erase'}, {'Rasp', 'Erase'}, {'Shock', 'Erase'}, {'Drown', 'Erase'},
-    {'Attack Down', 'Erase'}, {'Defense Down', 'Erase'}, {'Accuracy Down', 'Erase'},
-    {'Evasion Down', 'Erase'}, {'Magic Atk. Down', 'Erase'}, {'Magic Acc. Down', 'Erase'},
-    {'Magic Def. Down', 'Erase'}, {'Max HP Down', 'Erase'}, {'Max MP Down', 'Erase'},
-    {'STR Down', 'Erase'}, {'DEX Down', 'Erase'}, {'VIT Down', 'Erase'}, {'AGI Down', 'Erase'},
-    {'INT Down', 'Erase'}, {'MND Down', 'Erase'}, {'CHR Down', 'Erase'},
-    {'Amnesia', 'Esuna'},
-}
-local status_ids = {}
-for _, pair in ipairs(status_cures) do
-    local id = util.buff_id(pair[1])
-    if id then status_ids[#status_ids + 1] = {id, pair[2], pair[1]} end
-end
-
--- The cure tiers from settings.heal.tiers ("Cure IV:650,..."), biggest first; 0 leaves a tier out.
-local function tiers()
-    local out = {}
-    for _, entry in ipairs(util.split(settings.heal.tiers or '', ',')) do
-        local name, hp = entry:match('^(.-)%s*:%s*(%d+)$')
-        if name and tonumber(hp) > 0 then out[#out + 1] = { name, tonumber(hp) } end
-    end
-    if #out == 0 then return cure_tiers end
-    table.sort(out, function(a, b) return a[2] > b[2] end)
-    return out
-end
-
-local function pick_cure(missing, player)
-    local best
-    local list = tiers()
-    for i = #list, 1, -1 do                 -- smallest first
-        local s = util.spell(list[i][1])
-        if util.spell_ready(s, player) then
-            best = s
-            if list[i][2] >= missing then return s end
-        end
-    end
-    return best                              -- biggest available
-end
-
-local sleep_ids = {2, 19}   -- sleep, lullaby/sleep II
-local do_status             -- (defined below; do_heal lets a dangerous ailment go first)
-
-local function do_heal(player)
-    if not settings.modules.heal or silenced(player) then return false end
-    local members = {}
-    local ignore = {}
-    for _, n in ipairs(util.split(settings.heal.ignore, ',')) do ignore[n:lower()] = true end
-    local in_party, lowest = {}, 100
-    for _, m in ipairs(party_members(settings.heal.range)) do
-        in_party[m.name:lower()] = true
-        if not ignore[m.name:lower()] and not unseen(m.name) then          -- (can't see: the others first, 3.1)
-            members[#members + 1] = m
-            if (m.hpp or 0) > 0 and m.hpp < lowest then lowest = m.hpp end
-        end
-    end
-    -- the alliance's other two parties (heal.alliance): their real HP is in the party list; never in a Curaga
-    if settings.heal.alliance then
-        for _, m in ipairs(alliance_members(settings.heal.range)) do
-            if not ignore[m.name:lower()] and not in_party[m.name:lower()] and not unseen(m.name) then
-                in_party[m.name:lower()] = true
-                members[#members + 1] = { name = m.name, hpp = m.hpp, hp = (m.hp and m.hp > 0) and m.hp or (m.hpp or 0) * 15,
-                                          mob = m.mob, outsider = true, alliance = true }
-            end
-        end
-    end
-    -- people outside the party on the watch list: cured by their HP% (their HP isn't known: counted as 1500 at full,
-    -- HealBot's guess). Curaga never counts them - it only reaches the party.
-    for _, n in ipairs(util.split(settings.heal.watch or '', ',')) do
-        if not in_party[n:lower()] and not unseen(n) then
-            local mob = windower.ffxi.get_mob_by_name(n)
-            if mob and not mob.is_npc and mob.valid_target ~= false and (mob.hpp or 0) > 0 and util.dist(mob) <= settings.heal.range then
-                members[#members + 1] = { name = mob.name, hpp = mob.hpp, hp = mob.hpp * 15, mob = mob, outsider = true }
-            end
-        end
-    end
-    -- a dangerous ailment goes before a routine cure (HealBot: Paralyna on the healer first; CurePlease: "prioritise
-    -- debuffs"): Doom or petrification on anyone, my own paralysis - unless someone is under 40 %
-    if lowest >= 40 and settings.modules.cleanse and do_status(player, true) then return true end
-
-    -- Wake sleeping members (CurePlease "wake sleep").
-    if settings.heal.wake_sleep then
-        for _, m in ipairs(members) do
-            local bl = buffs_of(m, player)
-            if m.name ~= player.name and m.hpp > 0 and bl
-                and (util.has_buff(bl, sleep_ids[1]) or util.has_buff(bl, sleep_ids[2])) then
-                for _, name in ipairs({'Cure', 'Cure II', 'Curaga'}) do
-                    if try_cast(name, m.name, 'wake ' .. m.name, player) then return true end
-                end
-            end
-        end
-    end
-
-    local priority = {}
-    for _, n in ipairs(util.split(settings.heal.priority, ',')) do priority[n:lower()] = true end
-    -- covered by someone else: another healer's cure is on its way (vg_share), or the app's team planner gave this
-    -- member to another healer (vg_plan: only a fresh plan, never under share.emergency HP - then anyone cures)
-    local function being_cured(m) return planner.cure_elsewhere(m, player) or share.being_cured(m) end
-
-    -- AUTO (the default): vg_cure decides - learned potencies per job, triage, Curaga by who stands near whom
-    if settings.heal.auto ~= false then
-        -- (the planner's split only picks the single-cure target: everyone hurt still counts towards a Curaga)
-        -- (predictive healing, 3.2: every pass adds a sample to the HP history; the party updates below add the rest)
-        if settings.heal.predict then
-            for _, m in ipairs(members) do cure.observe(cure.hkey(m), m.hpp, now()) end
-        end
-        local plan = cure.plan(members, player, priority, share.being_cured, function(m) return planner.cure_elsewhere(m, player) end)
-        if not plan then return false end
-        local who = plan.target.name
-        if recently('ma:' .. plan.spell.en .. ':' .. who, 3) or out_of_reach(plan.spell, who) then return false end
-        -- what everyone was missing when it was cast: a heal that fills someone up teaches only "at least this much"
-        local miss = {}
-        for _, m in ipairs(members) do if m.mob then miss[m.mob.id] = cure.missing(m) end end
-        state.cure_cast = { spell = plan.spell.en, missing = miss, at = now() }
-        share.cure(player, plan.curaga and '*' or who, plan.spell.cast_time or 3)
-        return cast(plan.spell, who, plan.why)
-    end
-
-    local worst, worst_hpp, low_count = nil, 101, 0
-    for _, m in ipairs(members) do
-        if m.hpp > 0 then
-            if m.hpp < settings.heal.curaga_at then low_count = low_count + 1 end
-            local is_prio = priority[m.name:lower()]
-            local threshold = is_prio and settings.heal.priority_at or settings.heal.cure_at
-            if m.alliance then threshold = math.min(threshold, tonumber(settings.heal.alliance_at) or 60) end
-            -- Priority members sort ahead of everyone else.
-            local score = is_prio and (m.hpp - 100) or m.hpp
-            if m.hpp < threshold and score < worst_hpp and not being_cured(m) then
-                worst, worst_hpp = m, score
-            end
-        end
-    end
-    if not worst then return false end
-
-    if settings.heal.curaga and low_count >= settings.heal.curaga_count then
-        local allowed = {}
-        for _, n in ipairs(util.split(settings.heal.curagas or '', ',')) do allowed[n:lower()] = true end
-        for _, name in ipairs(curaga_tiers) do
-            if allowed[name:lower()] and try_cast(name, worst.name, low_count .. ' members hurt', player) then
-                local sp = util.spell(name)
-                share.cure(player, '*', sp and sp.cast_time or 3)
-                return true
-            end
-        end
-    end
-    local max_hp = worst.hpp > 0 and math.floor(worst.hp * 100 / worst.hpp) or worst.hp
-    local spell = pick_cure(max_hp - worst.hp, player)
-    if spell and not recently('ma:' .. spell.en .. ':' .. worst.name, 3) then
-        share.cure(player, worst.name, spell.cast_time or 3)
-        return cast(spell, worst.name, worst.name .. ' at ' .. worst.hpp .. '%')
-    end
-    return false
-end
-
-local function do_raise(player)
-    if not settings.modules.raise or silenced(player) then return false end
-    local list = party_members(20)
-    if settings.heal.alliance_raise then                  -- (the alliance's other parties too, after my own)
-        for _, m in ipairs(alliance_members(20)) do list[#list + 1] = m end
-    end
-    for _, m in ipairs(list) do
-        if m.hpp == 0 and m.name ~= player.name and not unseen(m.name) then
-            local t = state.raised[m.name]
-            if not t or now() - t > 60 then
-                for _, name in ipairs(raise_tiers) do
-                    if try_cast(name, m.name, 'KO', player) then
-                        state.raised[m.name] = now()
-                        share.raise(player, m.name)              -- (the other healers leave him to me, 1.4.0)
-                        return true
-                    end
-                end
-            end
-        end
-    end
-    return false
-end
-
--- Divine Caress (1.3.0, CurePlease audit 2.1): used right before a -na spell goes on someone, and only then (CurePlease
--- fires it whenever it's ready, debuff or not). Who owns it: do_status alone - the WHM action "divine_caress" is
--- reactive (never used from the action list), its Job-tab tick only says whether this may use it (off by default).
--- Returns true when Divine Caress was sent (the -na follows on the next pass, with the Caress up).
-local DIVINE_CARESS = 453
-local function caress_first(player, spell_name, target)
-    if player.main_job ~= 'WHM' or not settings.modules.actions or not state.profile then return false end
-    if not spell_name:find('na$') then return false end                   -- (Poisona ... Cursna, Esuna; not Erase)
-    if util.has_buff(player.buffs, DIVINE_CARESS) or amnesia(player) then return false end
-    local action
-    for _, a in ipairs(jobs.WHM.actions) do if a.id == 'divine_caress' then action = a end end
-    if not action or not engine.enabled(action, state.profile) then return false end
-    local ja = util.ability('Divine Caress')
-    if not ja or not util.ability_ready(ja) or recently('ja:Divine Caress:<me>', 5) then return false end
-    -- only when the -na itself can go right now (else Caress would wait up unused)
-    local spell = util.spell(spell_name)
-    if not spell or not util.spell_ready(spell, player) or recently('ma:' .. spell.en .. ':' .. target, 4) then return false end
-    log(('Divine Caress before %s on %s'):format(spell.en, target))
-    return use_ja(ja, '<me>')
-end
-
-local URGENT = { doom = true, petrification = true }
--- Waking myself with a Prime weapon (1.4.0, Maru-gun audit 2.1; heal.prime_wake, off by default). Stage 1 and 2 Prime
--- weapons drain the wearer's HP, and any damage ends Sleep - the one thing an asleep character can still do is change
--- equipment. Asleep (sleep 2 / 19, nothing else that stops actions): GearSwap is told to leave the slot alone
--- (gs disable), the weapon is equipped (/equip, a normal command), at most PRIME_TRIES times 2 s apart; awake again,
--- GearSwap gets the slot back (gs enable) and puts the usual weapon back on the next action. Owner: only this.
-local PW = {}                    -- (one local: the main chunk is near Lua's 200-locals limit)
-PW.SLOT = { ['prime sword'] = 'main', ['prime maul'] = 'main', ['prime staff'] = 'main', ['prime horn'] = 'range',
-                caliburnus = 'main', ['lorg mor'] = 'main', opashoro = 'main', loughnashade = 'range' }
-PW.BY_JOB = { WHM = { 'Prime Maul', 'Lorg Mor' }, GEO = { 'Prime Maul', 'Lorg Mor' },
-                       RDM = { 'Prime Sword', 'Caliburnus' }, SCH = { 'Prime Staff', 'Opashoro' },
-                       BRD = { 'Prime Horn', 'Loughnashade' } }
-PW.TRIES = 3
-PW.BAGS = { 'inventory', 'wardrobe', 'wardrobe2', 'wardrobe3', 'wardrobe4', 'wardrobe5', 'wardrobe6',
-                     'wardrobe7', 'wardrobe8' }
-function PW.owned(name)
-    local id = items.id(name)
-    if not id then return false end
-    for _, bag in ipairs(PW.BAGS) do
-        local ok, list = pcall(windower.ffxi.get_items, bag)
-        for _, it in ipairs(ok and type(list) == 'table' and list or {}) do
-            if type(it) == 'table' and it.id == id then return true end
-        end
-    end
-    return false
-end
-local function prime_wake(player)
-    local pw = state.prime_wake
-    local asleep = util.has_buff(player.buffs, 2) or util.has_buff(player.buffs, 19)
-    if not asleep then
-        if pw and pw.equipped then
-            windower.send_command('gs enable ' .. pw.slot)
-            log(('Awake: GearSwap has the %s slot back'):format(pw.slot))
-        end
-        state.prime_wake = nil
-        return false
-    end
-    local want = type(settings.heal.prime_wake) == 'string' and util.trim(settings.heal.prime_wake) or ''
-    if want == '' or not settings.modules.heal then return false end
-    -- only Sleep may stand in the way (stun, petrify, terror, charm: equipping does nothing for them)
-    local others = {}
-    for _, b in ipairs(player.buffs or {}) do if b ~= 2 and b ~= 19 then others[#others + 1] = b end end
-    if util.incapacitated(others) then return false end
-    if pw and (pw.tries >= PW.TRIES or now() - pw.at < 2) then return false end
-    local choice
-    local list = want:lower() == 'auto' and (PW.BY_JOB[player.main_job] or {}) or { want }
-    for _, name in ipairs(list) do
-        if PW.SLOT[name:lower()] and PW.owned(name) then choice = name break end
-    end
-    if not choice then
-        if not recently('prime_wake_none', 60) then
-            mark('prime_wake_none')
-            log("Asleep: no Prime weapon to wake up with (heal.prime_wake)")
-        end
-        return false
-    end
-    local slot = PW.SLOT[choice:lower()]
-    pw = pw or { tries = 0 }
-    pw.slot, pw.at, pw.tries, pw.equipped = slot, now(), pw.tries + 1, true
-    state.prime_wake = pw
-    windower.send_command('gs disable ' .. slot)
-    windower.send_command(('input /equip %s "%s"'):format(slot, choice))
-    log(('Asleep: equipping %s to wake up (%d/%d)'):format(choice, pw.tries, PW.TRIES))
-    return true
-end
-
-local NA_HOLD = 8
-do_status = function(player, urgent)
-    if not settings.modules.cleanse or silenced(player) then return false end
-    local ignore, skip = {}, {}
-    for _, n in ipairs(util.split(settings.heal.ignore, ',')) do ignore[n:lower()] = true end
-    for _, n in ipairs(util.split(settings.cleanse.skip, ',')) do skip[n:lower()] = true end
-    local members, wanted = {}, {}
-    for _, m in ipairs(party_members(settings.heal.range)) do
-        if not ignore[m.name:lower()] and not unseen(m.name) then members[#members + 1] = m end
-    end
-    for _, entry in ipairs(status_ids) do
-        if not skip[entry[3]:lower()] then wanted[#wanted + 1] = entry end
-    end
-    if not urgent and mages.aoe_na(player, wanted, members) then return true end
-    for _, m in ipairs(members) do
-        local bl = buffs_of(m, player)
-        if bl and m.hpp > 0 then
-            for _, entry in ipairs(status_ids) do
-              if not urgent or URGENT[entry[3]] or (entry[3] == 'paralysis' and m.name == player.name) then
-                -- Esuna only removes an ailment the caster has too (BG Wiki): on someone else's Amnesia it did nothing,
-                -- six times in a row on Godbolt (his log 2026-11-14)
-                local esuna_ok = entry[2] ~= 'Esuna' or util.has_buff(player.buffs, entry[1])
-                -- Erase at low MP (under 40 %): only on myself; the mobs put Defense Down & co. back at once and
-                -- the MP is needed for cures (his CharB 2026-11-21: 21 Erases, 10 on Zurii, MP at 1-9 %)
-                if entry[2] == 'Erase' and m.name ~= player.name and ((player.vitals or {}).mpp or 100) < 40 then esuna_ok = false end
-                local held = (state.na_hold[entry[2] .. '>' .. m.name:lower()] or 0) > now()     -- ("no effect": NA_HOLD)
-                if esuna_ok and not held and not skip[entry[3]:lower()] and util.has_buff(bl, entry[1]) then
-                    if caress_first(player, entry[2], m.name) then return true end
-                    if try_cast(entry[2], m.name, entry[3], player) then return true end
-                end
-              end
-            end
-        end
-    end
-    return false
-end
-
--- Items for my own ailments (CurePlease "use item for Doom / Silence", Silmaril "remove those nasty debuffs" -
--- compared 2026-10-28): any job, when the item is in the inventory and I can't fix it with my own spell.
-local AILMENT_ITEMS = {
-    { 'silence', { 'Echo Drops', 'Remedy' } }, { 'doom', { 'Holy Water', 'Hallowed Water' } },
-    { 'curse', { 'Holy Water', 'Hallowed Water' } }, { 'paralysis', { 'Remedy' } }, { 'poison', { 'Remedy', 'Antidote' } },
-    { 'blindness', { 'Remedy', 'Eye Drops' } }, { 'disease', { 'Remedy' } }, { 'plague', { 'Remedy' } },
-}
--- In the inventory or the Temporary Items bag (bag 3, CurePlease audit 2.9): Abyssea / Sortie temporaries (Dusty /
--- Lucid items, Megalixir) live there and /item uses them from it.
-local function have_item(name)
-    local id = items.id(name)
-    if not id then return false end
-    for _, bag in ipairs({ 'inventory', 'temporary' }) do
-        local list = windower.ffxi.get_items(bag)
-        for _, it in ipairs(type(list) == 'table' and list or {}) do
-            if type(it) == 'table' and it.id == id and (it.count or 1) > 0 then return true end
-        end
-    end
-    return false
-end
--- Temporary MP items (audit 2.9, CurePlease F51), weakest first, the ones that also restore HP after, Megalixir last.
--- items.temp_mp = under this MP% (0 = off). Owner: this is the only item use for MP (Sublimation / Convert / Devotion
--- in do_mana are spells and abilities). It runs right after do_mana in the 'abilities2' group, so when one of those
--- is ready it goes first, MP is back up and this stays quiet.
-local TEMP_MP_ITEMS = { 'Dusty Ether', 'Lucid Ether I', 'Lucid Ether II', 'Lucid Ether III', 'Dusty Elixir',
-                        'Lucid Elixir I', 'Lucid Elixir II', 'Megalixir' }
--- Scavenge (1.4.0, Maru-gun audit 2.2): a Ranger whose equipped ammo is down to its last shot (or gone: the game's 216
--- "You do not have an appropriate ranged weapon equipped") uses Scavenge when it's ready, to find ammo on the ground.
--- Off with the Job abilities switch (modules.actions); never more than once a minute.
-local function do_scavenge(player)
-    if player.main_job ~= 'RNG' or not settings.modules.actions or recently('scavenge', 60) then return false end
-    local low = recently('no_ammo', 30)
-    if not low then
-        local ok, all = pcall(windower.ffxi.get_items)
-        local eq = ok and type(all) == 'table' and all.equipment
-        if eq and eq.ammo and eq.ammo > 0 and eq.ammo_bag then
-            local ok2, it = pcall(windower.ffxi.get_items, eq.ammo_bag, eq.ammo)
-            low = ok2 and type(it) == 'table' and (it.count or 0) < 2
-        elseif eq and eq.ammo == 0 then low = true end
-    end
-    if not low then return false end
-    local ja = util.ability('Scavenge')
-    if not ja or not util.ability_ready(ja) then return false end
-    mark('scavenge')
-    log('Ammo low: Scavenge')
-    return use_ja(ja, '<me>')
-end
-
-local function do_temp_mp(player)
-    local at = tonumber((settings.items or {}).temp_mp) or 0
-    if at <= 0 then return false end
-    if player.status ~= 0 and player.status ~= 1 then return false end
-    local v = player.vitals or {}
-    if (v.max_mp or 0) <= 0 or (v.mpp or 100) >= at or recently('temp_mp', 10) then return false end
-    for _, item in ipairs(TEMP_MP_ITEMS) do
-        if have_item(item) then
-            mark('temp_mp')
-            windower.send_command(('input /item "%s" <me>'):format(item))
-            state.busy_until = now() + 2
-            log(('MP %d%%: %s'):format(v.mpp or 0, item))
-            return true
-        end
-    end
-    return false
-end
-local function do_items(player)
-    if settings.cleanse.items == false then return false end
-    if player.status ~= 0 and player.status ~= 1 then return false end
-    for _, entry in ipairs(AILMENT_ITEMS) do
-        local id = util.buff_id(entry[1])
-        if id and util.has_buff(player.buffs, id) then
-            -- my own -na spell first, when I can cast it (silence: never)
-            local fix
-            for _, pair in ipairs(status_cures) do if pair[1] == entry[1] then fix = util.spell(pair[2]) end end
-            local own = fix and not silenced(player) and util.can_cast(fix, player)
-            if not own then
-                for _, item in ipairs(entry[2]) do
-                    if have_item(item) and not recently('item:' .. item, 4) then
-                        mark('item:' .. item)
-                        windower.send_command(('input /item "%s" <me>'):format(item))
-                        state.busy_until = now() + 2
-                        log(('%s: %s'):format(entry[1]:gsub('^%l', string.upper), item))
-                        return true
-                    end
-                end
-            end
-        end
-    end
-    return false
-end
-
--- Doom or Silence on me can't wait behind the cures (0.99.2): with a member under 40 % the cures went first every pass,
--- so the Holy Water for my own Doom (a countdown to a KO) never got its turn; and a silenced healer can't cure at all
--- until the Echo Drops are used. Only these two, only with the item in the bag; everything else keeps its place.
-local URGENT_ITEMS = { { 'doom', { 'Holy Water', 'Hallowed Water' } }, { 'silence', { 'Echo Drops', 'Remedy' } } }
-local function do_urgent_items(player)
-    if settings.cleanse.items == false then return false end
-    if player.status ~= 0 and player.status ~= 1 then return false end
-    for _, entry in ipairs(URGENT_ITEMS) do
-        local id = util.buff_id(entry[1])
-        if id and util.has_buff(player.buffs, id) then
-            for _, item in ipairs(entry[2]) do
-                if have_item(item) and not recently('item:' .. item, 4) then
-                    mark('item:' .. item)
-                    windower.send_command(('input /item "%s" <me>'):format(item))
-                    state.busy_until = now() + 2
-                    log(('%s: %s (first)'):format(entry[1]:gsub('^%l', string.upper), item))
-                    return true
-                end
-            end
-        end
-    end
-    return false
-end
-
-------------------------------------------------------------------------
--- What goes first (his request 2026-10-28: "Choose the order of priorities yourself" - Silmaril's Priority page).
--- Twelve groups in the order they're tried every tick; the first that acts wins. Saved per job as text
--- (settings.priorities["<JOB>"] = "raise,cures,..."); empty = this default, the order Vanguard always used.
-------------------------------------------------------------------------
-local PRIORITY_DEFAULT = { 'raise', 'cures', 'ailments', 'songs', 'fighting', 'abilities', 'ws', 'bursts', 'abilities2',
-                           'enfeebles', 'geo', 'buffs' }
-local PRIORITY_LABEL = { raise = 'Raise', cures = 'Cures', ailments = 'Remove ailments (-na, items)', songs = 'Songs',
-    fighting = 'Fighting: engage, pull, battle lists', abilities = 'Job abilities before weapon skills',
-    ws = 'Weapon skills and skillchains', bursts = 'Magic bursts', abilities2 = 'Other job abilities, rolls, MP',
-    enfeebles = 'Dispel and enfeebles', geo = 'Geomancy', buffs = 'Buffs' }
-local function priority_order(job)
-    local raw = tostring(util.job_get(settings.priorities, job or '') or '')
-    local out, seen = {}, {}
-    for _, k in ipairs(util.split(raw, ',')) do
-        k = util.trim(k):lower()
-        if PRIORITY_LABEL[k] and not seen[k] then out[#out + 1] = k seen[k] = true end
-    end
-    for _, k in ipairs(PRIORITY_DEFAULT) do if not seen[k] then out[#out + 1] = k end end   -- (new / missing groups)
-    return out
-end
-
-------------------------------------------------------------------------
--- Buff upkeep
-------------------------------------------------------------------------
--- A buff that never shows up on its target (it doesn't take: a stronger one already there, out of reach...): after 3
--- casts in 90 s without it appearing, wait 3 minutes (his CharB 2026-11-21: Haste on Lilmagic 6 times in a minute at
--- 3-7 % MP, 52 Hastes in 52 minutes)
-local function buff_backoff(spell, who)
-    state.buff_fail = state.buff_fail or {}
-    local f = state.buff_fail[spell .. '>' .. who:lower()]
-    if not f then return false end
-    if f.wait and now() < f.wait then return true end
-    if f.n >= 3 and now() - f.first <= 90 then
-        f.wait = now() + 180
-        f.n, f.first = 0, now() + 180
-        log(("%s on %s doesn't take (3 casts, never there): trying again in 3 minutes"):format(spell, who))
-        return true
-    end
-    return false
-end
-local function buff_sent(spell, who)                 -- (only casts that really went out count)
-    state.buff_fail = state.buff_fail or {}
-    local k = spell .. '>' .. who:lower()
-    local f = state.buff_fail[k]
-    if not f or now() - f.first > 90 then f = { n = 0, first = now() } state.buff_fail[k] = f end
-    f.n = f.n + 1
-end
-local function buff_took(spell, who)
-    if state.buff_fail then state.buff_fail[spell .. '>' .. who:lower()] = nil end
-end
-
-local function do_buffs(player)
-    if not settings.modules.buffs then return false end
-    local members = {}
-    for _, m in ipairs(party_members(20)) do members[m.name:lower()] = m end
-
-    for _, entry in ipairs(util.split(settings.buffs.list, ',')) do
-        local what, who = entry:match('^(.-)%s*>%s*(.+)$')
-        what, who = what or entry, who or 'me'
-        local is_ja = what:lower():sub(1, 3) == 'ja:'
-        if is_ja then what = util.trim(what:sub(4)) end
-
-        local target_name = (who:lower() == 'me') and player.name or who
-        local m = members[target_name:lower()]
-        if m and not unseen(m.name) then
-            local bl = buffs_of(m, player)
-            local action = is_ja and util.ability(what) or util.spell(what)
-            if action and bl then
-                local buff_id = action.status or util.buff_id(what:gsub('%s+[IVX]+$', ''))
-                local present = buff_id and util.has_buff(bl, buff_id)
-                if present then buff_took(action.en, target_name) end
-                local due = buff_id and not present
-                if buff_id and not is_ja then
-                    if not present and target_name ~= player.name then bufftime.on_gone(action, target_name) end
-                    -- "Recast this long before it wears off" (Buffs tab): due while it still has that long or less
-                    if present then
-                        local before = bufftime.before(action.en)
-                        local left = before > 0 and bufftime.left(action, target_name, target_name == player.name)
-                        if left and left <= before then due = true end
-                    end
-                end
-                if due then
-                    local tgt = (target_name == player.name) and '<me>' or target_name
-                    if is_ja then
-                        if not amnesia(player) and util.ability_ready(action)
-                            and not recently('ja:' .. action.en .. ':' .. tgt, 5) then
-                            return use_ja(action, tgt)
-                        end
-                    elseif not silenced(player) and util.spell_ready(action, player)
-                        and not recently('ma:' .. action.en .. ':' .. tgt, 6) and not buff_backoff(action.en, target_name)
-                        and engine.tools_ok(action.en, player, log) then   -- (Utsusemi: only with ninja tools)
-                        local ok = cast(action, tgt, 'buff')
-                        if ok and state.casting_until and now() < state.casting_until and recently('ma:' .. action.en .. ':' .. tgt, 0.1) then
-                            buff_sent(action.en, target_name)
-                        end
-                        if ok then return true end
-                    end
-                end
-            end
-        end
-    end
-    return false
-end
-
-------------------------------------------------------------------------
--- Weapon skills, skillchains, magic bursts
-------------------------------------------------------------------------
-local function sc_steps()
-    local steps = {}
-    for _, s in ipairs(util.split(settings.sc.steps, ',')) do
-        local who, ws = s:match('^(.-)%s*:%s*(.+)$')
-        if who and ws then steps[#steps + 1] = {who = who:lower(), ws = ws} end
-    end
-    return steps
-end
-
-local function party_tp(name)
-    for _, m in ipairs(party_members()) do
-        if m.name:lower() == name then return m.tp or 0 end
-    end
-    return 0
-end
-
-local function ws_in_range(t)
-    return t and t.hpp >= settings.ws.min_mob_hpp and util.dist(t) <= settings.ws.max_range
-end
-
-local function do_skillchain(player)
-    if not settings.modules.sc or player.status ~= 1 or amnesia(player) then return false end
-    local steps = sc_steps()
-    if #steps == 0 then return false end
-    local t = windower.ffxi.get_mob_by_target('t')
-    if not ws_in_range(t) then return false end
-    local me = player.name:lower()
-
-    -- Expire an unfinished chain.
-    local wmin, wmax = scfollow.sc_window()       -- (1.2.0: never under 2 s / over 10 s; scf.tune_sc: the learned window)
-    if state.sc.step > 0 and (now() - state.sc.time > wmax or state.sc.target ~= t.id) then
-        state.sc = { target = 0, step = 0, time = 0 }
-    end
-
-    local next_step = state.sc.step + 1
-    local step = steps[next_step]
-    if not step or step.who ~= me or player.vitals.tp < 1000 then return false end
-
-    if next_step == 1 then
-        -- Open only when every participant has enough TP to continue.
-        if player.vitals.tp < settings.sc.open_tp then return false end
-        for i = 2, #steps do
-            if steps[i].who ~= me and party_tp(steps[i].who) < 1000 then return false end
-        end
-        return use_ws(step.ws)
-    end
-    local elapsed = now() - state.sc.time
-    if elapsed >= wmin and elapsed <= wmax then
-        return use_ws(step.ws)
-    end
-    return false
-end
-
--- Aftermath upkeep (ws.am, his request 2026-10-19): the level wanted and its weapon skill when Aftermath is below it
--- (or under 8 s left), else nil. do_ws saves TP for it; vg_scfollow lets it win over a follow-up.
--- fits: do_ws passes ws_fits (says once why a weapon skill doesn't fit the weapon); others the quiet util.ws_fits.
-local function am_need(player, fits)
-    local am = tonumber(settings.ws.am) or 0
-    local am_ws = settings.ws.am_ws ~= '' and settings.ws.am_ws or settings.ws.name
-    if am <= 0 or not am_ws or am_ws == '' or not (fits or util.ws_fits)(am_ws) then return nil end
-    local have, id = 0, nil
-    if util.has_buff(player.buffs, 273) then have, id = 3, 273               -- relic Aftermath
-    elseif util.has_buff(player.buffs, 272) then have, id = 3, 272
-    elseif util.has_buff(player.buffs, 271) then have, id = 2, 271
-    elseif util.has_buff(player.buffs, 270) then have, id = 1, 270 end
-    local left = id and bard.buff_left(id)
-    if have >= am and left and left < 8 then have = 0 end
-    if have < am then return am, am_ws end
-    return nil
-end
-
-local function do_ws(player)
-    -- (AutoSkillchain picked in EasyFarm's Battles works like its Weaponskill list: without the Job tab's weapon skill)
-    local chain_farm = settings.modules.farm and wschain.mode_on()
-    if not (settings.modules.ws or chain_farm) or player.status ~= 1 or amnesia(player) then return false end
-    local t = windower.ffxi.get_mob_by_target('t')
-    -- a reactive skillchain follow-up (vg_scfollow) is waiting for its moment on this mob: it owns the TP until it's used
-    -- or its window runs out - ahead of the finisher, Aftermath, battle lists, wschain and the normal weapon skill
-    -- (sc.steps still wins: a character listed there never follows rules)
-    if scfollow.owns_tp(player, t) then return false end
-    local fin = finish.ws(player, t)                                  -- the finishing weapon skill comes first
-    if fin == 'used' then return true elseif fin == 'block' then return false end
-    if not wschain.mp_ok(player) then return false end                -- Weapon skill MP limit (his request 2026-10-30)
-    -- (a Weaponskill battle list counts too: with no normal weapon skill set it was never reached)
-    if settings.ws.name == '' and #wschain.list() == 0 and not blist.any('ws') then return false end
-    if settings.modules.sc then
-        for _, s in ipairs(sc_steps()) do
-            if s.who == player.name:lower() then return false end   -- chain owns our TP
-        end
-    end
-    -- Aftermath (his request 2026-10-19): keep Lv.1 / 2 / 3 up - without it (or with under 8 s left by the game's timer)
-    -- TP is saved to 1000 / 2000 / 3000 and the Aftermath weapon skill used; with it up, the normal weapon skill
-    -- (another weapon's Aftermath weapon skill: no saving TP for it, the chain goes on - am_need checks the weapon)
-    local am, am_ws = am_need(player, ws_fits)
-    if am then
-        if player.vitals.tp < am * 1000 or recently('ws:' .. am_ws, 3) or not ws_in_range(t) then return false end
-        log(('%s at %d TP for Aftermath Lv.%d'):format(am_ws, player.vitals.tp, am))
-        return use_ws(am_ws)
-    end
-    -- farming with a Weaponskill battle list (EasyFarm): its weapon skills instead
-    local ba, br = blist.ws(player, t)
-    if ba == 'hold' then return false end
-    if ba then
-        if recently('ws:' .. br.en, 3) then return false end
-        use_ws(br.en)
-        blist.ws_used(ba, t)
-        return true
-    end
-    -- a weapon skill chain for this character (AutoSkillchain, vg_wschain): its next weapon skill instead
-    local nx = wschain.next(player, t)
-    if nx == 'hold' then return false end
-    if nx then
-        if recently('ws:' .. nx, 3) or (t and t.hpp < settings.ws.min_mob_hpp) then return false end
-        use_ws(nx)
-        wschain.used()
-        return true
-    end
-    if settings.ws.name == '' then return false end
-    if player.vitals.tp < settings.ws.tp or recently('ws:' .. settings.ws.name, 3) then return false end
-    if not ws_in_range(t) then return false end
-    return use_ws(settings.ws.name)
-end
-
-local function burst_map()
-    local map = {}
-    for _, entry in ipairs(util.split(settings.burst.spells, ',')) do
-        local el, list = entry:match('^(.-)%s*:%s*(.+)$')
-        if el then map[el:lower()] = util.split(list, '|') end
-    end
-    return map
-end
-
-local function do_burst(player)
-    if not settings.modules.burst or not state.burst or silenced(player) then return false end
-    if now() > state.burst.expires then state.burst = nil return false end
-    local map = burst_map()
-    for _, element in ipairs(mages.burst_order(state.burst.elements, battle_target())) do
-        for _, name in ipairs(map[element:lower()] or {}) do
-            if try_cast(name, '<bt>', 'burst ' .. state.burst.chain, player) then
-                state.burst = nil
-                return true
-            end
-        end
-    end
-    return false
-end
-
-------------------------------------------------------------------------
--- Songs, Geomancy, enfeebles, dispel
-------------------------------------------------------------------------
--- "In a fight": I'm engaged, the leader is, anyone in the party is, or the party has a claimed mob (<bt>). It used to
--- be only me or the leader - a bard set to "Nobody (I lead)" standing back never saw a fight, so NiTro, Clarion Call
--- and the other "in a fight" abilities never went off (2026-10-18)
-local function party_engaged(player)
-    if player.status == 1 then return true end
-    local l = leader_mob(player)
-    if l and l.status == 1 then return true end
-    local pt = windower.ffxi.get_party() or {}
-    for _, k in ipairs({ 'p1', 'p2', 'p3', 'p4', 'p5' }) do
-        local m = pt[k] and pt[k].mob
-        if m and m.status == 1 and (m.distance or 0) < 900 then return true end
-    end
-    return battle_target() ~= nil
-end
-
-local function do_songs(player)
-    if not settings.modules.songs or settings.songs.list == '' or silenced(player) then return false end
-    if settings.songs.when == 'engaged' and not party_engaged(player) then return false end
-    return bard.sing(player)
-end
-
-local function do_geo(player)
-    if not settings.modules.geo or silenced(player) then return false end
-    -- Full Circle when the luopan isn't reaching anyone (vg_support.luopan_off); the bubble is put down again below
-    local pet = windower.ffxi.get_mob_by_target('pet')
-    local why = pet and support.luopan_off(player, pet, battle_target())
-    if why then
-        local fc = util.ability('Full Circle')
-        if util.ability_ready(fc) and not amnesia(player) and not recently('ja:Full Circle:<me>', 15) then
-            log('Full Circle (' .. why .. ')')
-            return use_ja(fc, '<me>')
-        end
-    end
-    -- Entrust: "Indi-Spell>Member" - kept up like our own Indi, in and out of fights (it was only done in a fight, so
-    -- each fight started without it), and only with the member alive within 20' (Entrust used to go off for a member
-    -- out of range and the Indi then failed - a 10-minute ability wasted; 2026-10-19 GEO round)
-    local entrust = support.entrust_setting(player)
-    if entrust ~= '' then
-        local spell, who = entrust:match('^(.-)%s*>%s*(.+)$')
-        if spell and who then
-            if util.has_buff(player.buffs, util.buff_id('Entrust')) then
-                if try_cast(spell, who, 'entrust', player) then return true end
-            else
-                local ent = util.ability('Entrust')
-                local target_has, near = false, false
-                for _, m in ipairs(party_members(20)) do
-                    if m.name:lower() == who:lower() and (m.hpp or 0) > 0 then
-                        near = true
-                        target_has = util.has_buff(buffs_of(m, player) or {}, 612)
-                        -- carrying another Indi than the one picked now: entrust the new one
-                        local was = (state.indi_on or {})[m.name:lower()]
-                        if target_has and was and was:lower() ~= spell:lower() then target_has = false end
-                    end
-                end
-                if near and not target_has and util.ability_ready(ent) and util.spell_ready(util.spell(spell), player)
-                    and not recently('ja:Entrust:<me>', 30) then
-                    return use_ja(ent, '<me>')
-                end
-            end
-        end
-    end
-    -- Indi: keep "Colure Active" on self - and the Indi picked in the app: another one picked replaces the one up
-    -- (it used to wait for the old one to wear off, minutes; 2026-10-19 GEO round)
-    local indi_on = state.indi_on or {}
-    local mine = util.has_buff(player.buffs, 612) and indi_on.me
-    -- (geo.indi_engaged: only while the party fights; an Indi already up is left to wear off by itself)
-    if settings.geo.indi ~= '' and (not settings.geo.indi_engaged or party_engaged(player))
-        and (not util.has_buff(player.buffs, 612) or (mine and mine:lower() ~= settings.geo.indi:lower())) then
-        if try_cast(settings.geo.indi, '<me>', mine and ('indi: ' .. mine .. ' -> ' .. settings.geo.indi) or 'indi', player) then return true end
-    end
-    -- Geo: keep a luopan out.
-    if settings.geo.geo ~= '' and not windower.ffxi.get_mob_by_target('pet') then
-        local tgt = support.geo_place(player, util.spell(settings.geo.geo))
-        local foe = tgt == 'bt' and enemy_of(settings.geo.enemy_of)
-        if foe then
-            if util.dist(foe) > 21.5 then return false end       -- (too far for the spell: CAST_REACH)
-            return try_cast(settings.geo.geo, tostring(foe.id), 'geo on ' .. settings.geo.enemy_of .. "'s " .. (foe.name or 'mob'), player)
-        elseif tgt == 'bt' then
-            if party_engaged(player) and battle_target() then
-                if support.geo_hate(player, util.spell(settings.geo.geo), battle_target()) then return true end
-                return try_cast(settings.geo.geo, '<bt>', 'geo', player)
-            end
-        else
-            return try_cast(settings.geo.geo, tgt == 'me' and '<me>' or tgt, 'geo', player)
-        end
-    end
-    return false
-end
-
-local function do_debuff(player)
-    if not settings.modules.debuff or silenced(player) then return false end
-    if settings.enfeebler.on then return false end        -- (Enfeebler mode owns enfeebling: mages.enfeebler)
-    local bt = battle_target()
-    if not bt or util.dist(bt) > 21 then return false end
-    state.debuffs[bt.id] = state.debuffs[bt.id] or {}
-    local rec = state.debuffs[bt.id]
-    for _, name in ipairs(util.split(settings.debuff.list, ',')) do
-        local r = rec[name] or {tries = 0, landed = false}
-        rec[name] = r
-        if not share.debuff_blocked(r) and r.tries <= settings.debuff.retries then
-            if mages.before_enfeeble(player, bt, name, r) then return true end
-            if try_cast(name, '<bt>', 'debuff', player) then
-                r.tries = r.tries + 1
-                share.debuff(bt.id, name, 'cast')
-                return true
-            end
-        end
-    end
-    return false
-end
-
--- A Blue Mage's dispels (0.99.2; BG Wiki read 2026-11-14): Blank Gaze - one buff off one enemy within 14', a gaze,
--- so the mob must be looking at me; Geist Wall - one buff off the enemies within 6' of ME. Only when set.
-local function blu_dispel(player)
-    local bt = battle_target()
-    if not bt then return false end
-    local d = util.dist(bt)
-    local me = windower.ffxi.get_mob_by_target('me')
-    local on_me = not bt.target_index or bt.target_index == 0 or (me and bt.target_index == me.index)
-    if d <= 12 and on_me and try_cast('Blank Gaze', '<bt>', 'mob buffed', player) then return true end
-    if d <= 5 and try_cast('Geist Wall', '<bt>', 'mob buffed', player) then return true end
-    return false
-end
--- Desync recovery (1.2.0, Silmaril audit 2.5; read only, no packets sent). The game window shows us fighting
--- (status 1) but the server's own character update (0x037, read in 'incoming chunk') has said idle for 2 s or more:
--- swings never come. Send /attack <t> once (then not again for 10 s) when the target is alive and in reach.
--- Who owns what: engaging / switching / disengaging stay with combat.tick, assist and the farmer (they pick the
--- target and run first); this never picks a target, only repeats the fight the game already shows. Off by default
--- (assist.resync).
-local function desync_check(player)
-    if not settings.assist.resync or player.status ~= 1 then state.engaged_since = nil return false end
-    state.engaged_since = state.engaged_since or now()
-    if state.retreat or state.srv_status ~= 0 or not state.srv_status_at then return false end
-    if now() - state.engaged_since < 2 or now() - state.srv_status_at < 2 or recently('resync', 10) then return false end
-    local t = windower.ffxi.get_mob_by_target('t')
-    if not t or not t.is_npc or (t.hpp or 0) <= 0 or t.valid_target == false then return false end
-    if util.dist(t) > settings.assist.melee_range + 3 then return false end
-    mark('resync')
-    log(('Out of step with the server (it says I am not fighting %s): /attack again'):format(t.name or 'the mob'))
-    windower.send_command('input /attack <t>')
-    return true
-end
-local function do_dispel(player)
-    if not settings.modules.dispel or now() > state.dispel_until or silenced(player) then return false end
-    if try_cast('Dispelga', '<bt>', 'mob buffed', player) or try_cast('Dispel', '<bt>', 'mob buffed', player)
-        or blu_dispel(player) then
-        state.dispel_until = 0
-        return true
-    end
-    return false
-end
-
-
-------------------------------------------------------------------------
--- Rest, MP management, trusts (CurePlease / EasyFarm style)
-------------------------------------------------------------------------
--- Something attacking the party right now (a mob our party has claimed, alive, close by)? Then nobody sits down to rest.
--- (Found by the farming simulator: a mob hitting a low-HP farmer interrupted its rest, and it sat down again, and again.)
--- A mob is fighting us: claimed by the party, or going for one of us (a mob on us after /attackoff - waiting for TP to
--- finish it - still counts: his report 2026-10-17, "if in combat the bot should not try to summon trusts, or if under
--- attack")
-local function under_attack(player)
-    local ids, idx = {}, {}
-    local p = windower.ffxi.get_party() or {}
-    for _, k in ipairs({ 'p0', 'p1', 'p2', 'p3', 'p4', 'p5' }) do
-        if p[k] and p[k].mob then ids[p[k].mob.id] = true if p[k].mob.index then idx[p[k].mob.index] = true end end
-    end
-    for _, m in pairs(windower.ffxi.get_mob_array() or {}) do
-        if type(m) == 'table' and m.spawn_type == 16 and (m.hpp or 0) > 0 and util.dist(m) <= 20
-            and ((m.claim_id and ids[m.claim_id]) or (m.status == 1 and m.target_index and idx[m.target_index])) then
-            return true
-        end
-    end
-    return false
-end
-
-local function do_rest(player)
-    if not settings.modules.rest then return false end
-    local v, r = player.vitals, settings.rest
-    if player.status == 33 then
-        -- Stand up when recovered (MP check only for jobs with MP).
-        local mp_ok = (v.max_mp or 0) == 0 or v.mpp >= r.mp_high
-        if v.hpp >= r.hp_high and mp_ok then
-            windower.send_command('input /heal off')
-            state.resting = false
-            log('Done resting')
-            return true
-        end
-        return false
-    end
-    if player.status ~= 0 or party_engaged(player) or state.running or under_attack(player) then return false end
-    local low_mp = (v.max_mp or 0) > 0 and v.mpp < r.mp_low
-    if (v.hpp < r.hp_low or low_mp) and not recently('rest', 6) then
-        mark('rest')
-        windower.send_command('input /heal on')
-        state.resting = true
-        log(('Resting (HP %d%%, MP %d%%)'):format(v.hpp, v.mpp))
-        return true
-    end
-    return false
-end
-
-local function do_mana(player)
-    if not settings.modules.mana or amnesia(player) then return false end
-    local v = player.vitals
-    -- Sublimation: start charging, then release when MP is low.
-    if settings.mana.sublimation then
-        local sub = util.ability('Sublimation')
-        if sub and util.ability_ready(sub) and not recently('ja:Sublimation:<me>', 10) then
-            local active = util.has_buff(player.buffs, util.buff_id('Sublimation: Activated'))
-            local complete = util.has_buff(player.buffs, util.buff_id('Sublimation: Complete'))
-            -- mana.sub_skip_refresh (audit 2.7, like CurePlease): no new charge while my own Refresh is up (buff 43 or
-            -- 541), unless my MP is already under sublimation_mpp - the charge eats HP for MP Refresh already gives
-            local start = not active and not complete
-            if start and settings.mana.sub_skip_refresh and v.mpp >= settings.mana.sublimation_mpp
-                and (util.has_buff(player.buffs, 43) or util.has_buff(player.buffs, 541)) then
-                start = false
-            end
-            if start or (complete and v.mpp < settings.mana.sublimation_mpp) then
-                return use_ja(sub, '<me>')
-            end
-        end
-    end
-    -- Devotion (White Mage; CurePlease / Silmaril): MP to a party member who runs low, while my HP is healthy
-    local dv = tonumber(settings.mana.devotion_mpp) or 0
-    -- (1.3.0, audit 2.3: mana.devotion_to = only that member; mana.devotion_engaged = only while the party fights)
-    -- (an empty entry reads back from settings.xml as an empty table, see vg_store: text only, else '' = anyone)
-    local dv_raw = settings.mana.devotion_to
-    local dv_to = type(dv_raw) == 'string' and util.trim(dv_raw):lower() or ''
-    if dv > 0 and player.main_job == 'WHM' and v.hpp >= 70
-        and (not settings.mana.devotion_engaged or party_engaged(player)) then
-        local ja = util.ability('Devotion')
-        if ja and util.ability_ready(ja) and not recently('ja:Devotion', 10) then
-            for _, m in ipairs(party_members(10)) do
-                if m.name ~= player.name and (dv_to == '' or m.name:lower() == dv_to)
-                    and (m.hpp or 0) > 0 and (m.mpp or 100) < dv and (m.mp or 0) + 1 > 0 then
-                    mark('ja:Devotion')
-                    log(('Devotion: %s at %d%% MP'):format(m.name, m.mpp))
-                    return use_ja(ja, m.name)
-                end
-            end
-        end
-    end
-    -- Convert when MP is very low and HP is healthy.
-    -- (not while the job's own "Convert at low MP" action is on: one of the two does it)
-    local own_convert = false
-    if settings.modules.actions and state.profile then
-        for _, a in ipairs(jobs.actions_for(player.main_job)) do
-            if a.id == 'convert' and engine.enabled(a, state.profile) then own_convert = true end
-        end
-    end
-    if not own_convert and settings.mana.convert_mpp > 0 and v.mpp < settings.mana.convert_mpp and v.hpp > 80 then
-        local conv = util.ability('Convert')
-        if conv and util.ability_ready(conv) and not recently('ja:Convert:<me>', 10) then
-            log('Convert')
-            return use_ja(conv, '<me>')
-        end
-    end
-    return false
-end
-
-local function do_trusts(player)
-    if not settings.modules.trusts or settings.trusts.list == '' or player.status ~= 0 then return false end
-    if party_engaged(player) or silenced(player) or under_attack(player) or state.finish_wait then return false end
-    local members = party_members()
-    if #members >= settings.trusts.party_size then return false end
-    -- only the party leader can call trusts: an alt in someone else's party kept trying (the EasyFarm engine already
-    -- knew; found checking the features together, 2026-10-28)
-    local pt = windower.ffxi.get_party() or {}
-    if pt.party1_leader and pt.party1_leader ~= 0 and pt.party1_leader ~= player.id and #members > 1 then return false end
-    local present = {}
-    for _, m in ipairs(members) do present[m.name:lower()] = true end
-    for _, name in ipairs(util.split(settings.trusts.list, ',')) do
-        local short = name:lower():gsub('%s*%(.-%)', ''):gsub('%s+ii$', '')
-        if not present[short] and not present[name:lower()] then
-            if try_cast(name, '<me>', 'trust', player) then return true end
-            -- not sent because he was still moving and is stopping for it: that is this pass's action - farming must
-            -- not walk him off again before the trust is called (0.99.2)
-            if now() - (state.stand_wait or -9) < 0.1 then return true end
-        end
-    end
-    return false
-end
+-- priority order, buffs, weapon skills and skillchains, magic bursts, songs, Geomancy, enfeebles, dispel, resync,
+-- resting, MP, trusts
+local decide = require('vg_decide')
+decide.init(settings, state, { log = log, recently = recently, mark = mark, unseen = unseen, cast = cast,
+    use_ja = use_ja, ws_fits = ws_fits, use_ws = use_ws, try_cast = try_cast, silenced = silenced, amnesia = amnesia,
+    party_members = party_members, buffs_of = buffs_of, leader_mob = leader_mob, enemy_of = enemy_of,
+    battle_target = battle_target })
 
 ------------------------------------------------------------------------
 -- Farming lives in vg_farm.lua (camp / route, give-up list, wait for the party, stop conditions, stats, spots)
@@ -1944,243 +995,36 @@ end
 
 
 ------------------------------------------------------------------------
--- Job profiles: automatic per-job setup
+-- Job profiles (role, weapon skill, ability toggles, what is sent to the app): vg_profile.lua since Phase 2 (2.1)
 ------------------------------------------------------------------------
--- Who else already does this action (vg_actions' engine.owner): the Buffs tab keeps the same spell up on the same target
--- (it also has the "recast before it wears off" timers), or one of EasyFarm's lists has it switched on while it farms.
-local function action_owner(a)
-    -- Afflatus Solace / Misery (1.3.0, audit 2.2): the Job tab's choice (whm.afflatus) wins; the stance not picked is
-    -- never used, so the two never replace each other back and forth
-    if a.afflatus then
-        local pick = util.trim(tostring((settings.whm or {}).afflatus or 'solace')):lower()
-        if pick ~= 'misery' then pick = 'solace' end
-        if a.afflatus ~= pick then return 'the Afflatus choice' end
-    end
-    if a.kind ~= 'ma' and a.kind ~= 'ja' then return nil end
-    local name = tostring(a.name):lower()
-    if settings.modules.buffs and (a.target == '<me>' or a.target == '{leader}') then
-        local p = windower.ffxi.get_player()
-        local my = p and p.name:lower() or ''
-        local want = my
-        if a.target == '{leader}' and settings.leader ~= '' then want = settings.leader:lower() end
-        for _, entry in ipairs(util.split(settings.buffs.list or '', ',')) do
-            local what, who = entry:match('^(.-)%s*>%s*(.+)$')
-            what, who = (what or entry):lower(), (who or 'me'):lower()
-            if what:sub(1, 3) == 'ja:' then what = util.trim(what:sub(4)) end
-            if who == 'me' then who = my end
-            if what == name and who == want then return 'the Buffs tab' end
-        end
-    end
-    for _, l in ipairs(blist.LISTS) do                               -- (1.6.0: the rules run everywhere)
-        if l ~= 'pull' and l ~= 'trusts' then
-            for _, e in ipairs(blist.get(l)) do
-                if tonumber(e.on) == 1 and tostring(e.n):lower() == name then return ("the Combat tab's %s rules"):format(l) end
-            end
-        end
-    end
-    return nil
-end
-engine.owner = action_owner
-
-local function make_ctx(player)
-    return {
-        player = player, settings = settings, state = state,
-        cast = cast, use_ja = use_ja, log = log, recently = recently, mark = mark,
-        silenced = silenced, amnesia = amnesia, party_members = party_members,
-        buffs_of = buffs_of, party_engaged = party_engaged, battle_target = battle_target,
-        pld_in_party = function(p) return mages.pld_in_party(p) end,
-        roll_in_range = support.roll_in_range, roll_approach = support.roll_approach,
-        crooked = function(roll, p)
-            local want = settings.cor.crooked or ''
-            if want == '' or want:lower() ~= roll:lower() then return false end
-            if util.has_buff(p.buffs, 601) or recently('ja:Crooked Cards', 10) then return false end   -- (on already)
-            local cc = util.ability('Crooked Cards')
-            if not cc or not util.ability_ready(cc) then return false end
-            mark('ja:Crooked Cards')
-            log('Crooked Cards before ' .. roll)
-            return use_ja(cc, '<me>')
-        end,
-    }
-end
-
-local function encode_profile(pr)
-    local on, off = {}, {}
-    for id, v in pairs(pr.toggles) do
-        if v then on[#on + 1] = id else off[#off + 1] = id end
-    end
-    -- '+' separates ids (commas would be split by Windower's config library).
-    return ('role=%s|ws=%s|on=%s|off=%s|o=%s|q=%s'):format(pr.role, pr.ws or '', table.concat(on, '+'), table.concat(off, '+'),
-        link.encode_opts(pr.opts), table.concat(pr.order or {}, '+'))
-end
-
-local function decode_profile(job, str)
-    local pr = { job = job, toggles = {} }
-    for k, v in str:gmatch('(%w+)=([^|]*)') do
-        if k == 'role' then pr.role = v
-        elseif k == 'ws' then pr.ws = v
-        elseif k == 'on' then for _, id in ipairs(util.split(v, '+')) do pr.toggles[id] = true end
-        elseif k == 'off' then for _, id in ipairs(util.split(v, '+')) do pr.toggles[id] = false end
-        elseif k == 'o' then pr.opts = link.decode_opts(v)
-        elseif k == 'q' then pr.order = util.split(v, '+')    -- ability priority order
-        end
-    end
-    return pr
-end
-
-local function known_ws()
-    local list = {}
-    local ab = windower.ffxi.get_abilities()
-    for _, id in pairs(ab and ab.weapon_skills or {}) do
-        local ws = res.weapon_skills[id]
-        if ws then list[#list + 1] = ws.en end
-    end
-    table.sort(list)
-    return list
-end
-
-local function default_ws(job)
-    local known = {}
-    for _, n in ipairs(known_ws()) do known[n:lower()] = n end
-    for _, n in ipairs((jobs[job] and jobs[job].ws) or {}) do
-        if known[n:lower()] then return known[n:lower()] end
-    end
-    return ''
-end
-
--- Turn the role into module settings.
-local function apply_profile(pr)
-    local job = pr.job
-    local def = jobs[job] or {}
-    local mods = jobs.role_modules[pr.role] or jobs.role_modules.melee
-    for k in pairs(settings.modules) do settings.modules[k] = mods[k] == true end
-    settings.assist.approach = not jobs.ranged_roles[pr.role]
-    if settings.assist.approach_mode == 'on' then settings.assist.approach = true
-    elseif settings.assist.approach_mode == 'off' then settings.assist.approach = false end
-    if def.songs then
-        settings.modules.songs = true
-        settings.songs.list = def.songs[pr.role] or def.songs.support or ''
-    end
-    if def.geo then
-        local g = def.geo[pr.role] or def.geo.support
-        settings.modules.geo = true
-        settings.geo.indi, settings.geo.geo, settings.geo.geo_target = g.indi, g.geo, g.geo_target
-    end
-    if def.debuffs and def.debuffs[pr.role] then
-        settings.debuff.list = def.debuffs[pr.role]
-        settings.modules.debuff = true
-    end
-    settings.ws.name = pr.ws or ''
-    settings.modules.ws = settings.modules.ws and settings.ws.name ~= ''
-    state.profile = pr
-end
-
-local function save_profile()
-    if not state.profile then return end
-    util.job_set(settings.profiles, state.profile.job, encode_profile(state.profile))
-    util.job_set(settings.menus, state.profile.job, menu.encode(settings))
-    store.save(settings)
-end
-
-local function send_profile(player)
-    player = player or windower.ffxi.get_player()
-    local pr = state.profile
-    if not player or not pr then return end
-    local roles = {}
-    for _, r in ipairs(jobs.roles_for(player.main_job)) do
-        roles[#roles + 1] = { id = r, label = jobs.role_labels[r] or r }
-    end
-    bridge.send({
-        type = 'profile', name = player.name,
-        job = player.main_job, sub = player.sub_job or '',
-        role = pr.role, roles = roles,
-        ws = settings.ws.name, ws_list = known_ws(),
-        actions = engine.list(pr, player),
-        leader = settings.leader,
-        menu = menu.catalog(player, status_cures),
-        config = (function()
-            local c = menu.config(settings)
-            c.strat_info = strat.info(player)
-            if player.main_job == 'BRD' then c.bard_info = bard.info(player) end
-            c.blists = blist.all()
-            c.bufftime = bufftime.info()
-            c.priority = {}
-            for _, k in ipairs(priority_order(player.main_job)) do c.priority[#c.priority + 1] = { k = k, l = PRIORITY_LABEL[k] } end
-            c.wschain = { presets = wschain.presets(player), weapon = wschain.weapon_type(), step = wschain.step(),
-                          list = wschain.list(), rep = wschain.rep() }
-            if player.main_job == 'GEO' then c.geo_info = support.geo_info(player) end
-            c.known = quick.known(player)                -- for the app's quick buttons
-            c.hotkeys = settings.hotkeys
-            return c
-        end)(),
-        party = menu.party(),
-    })
-    state.profile_sent = now()
-end
-
--- //vg rolls: switch the Corsair's roll actions to this set.
-local function apply_rolls(set)
-    if not state.profile then return end
-    local on, names = {}, {}
-    for _, id in ipairs(set) do on[id] = true end
-    for _, a in ipairs(jobs.COR.actions) do
-        if a.kind == 'roll' then
-            state.profile.toggles[a.id] = on[a.id] == true
-            if on[a.id] then names[#names + 1] = a.name end
-        end
-    end
-    save_profile()
-    send_profile()
-    log('Rolls: ' .. table.concat(names, ' + '))
-end
-
-local function load_profile(player, force_default)
-    player = player or windower.ffxi.get_player()
-    if not player or not player.main_job then return end
-    local job = player.main_job
-    local saved = util.job_get(settings.profiles, job)
-    local pr
-    if saved and saved ~= '' and not force_default then
-        pr = decode_profile(job, saved)
-    end
-    if not pr or not pr.role then
-        pr = { job = job, role = jobs.roles_for(job)[1], ws = default_ws(job), toggles = {} }
-    end
-    if not pr.ws or pr.ws == '' then pr.ws = default_ws(job) end
-    menu.reset_cache()
-    apply_profile(pr)
-    local saved_menu = util.job_get(settings.menus, job)
-    if saved_menu and saved_menu ~= '' and not force_default then
-        menu.apply(settings, saved_menu)
-    else
-        settings.buffs.list = ''
-    end
-    log(('%s %s ready (%s%s)'):format(job, player.sub_job and ('/' .. player.sub_job) or '',
-        jobs.role_labels[pr.role] or pr.role, pr.ws ~= '' and (', WS ' .. pr.ws) or ''))
-    send_profile(player)
-end
-
--- (first = true: in the group before weapon skills too - a Dancer's emergency Waltz, 1.7.0)
-local function pre_ws_filter(a) return a.tp_min ~= nil or a.first == true end
-local function normal_filter(a) return a.tp_min == nil and a.first ~= true end
+local profiles = require('vg_profile')
+profiles.init(settings, state, { log = log, recently = recently, mark = mark, cast = cast, use_ja = use_ja,
+    silenced = silenced, amnesia = amnesia, party_members = party_members, buffs_of = buffs_of,
+    battle_target = battle_target, status_cures = heal.status_cures, PRIORITY_LABEL = decide.PRIORITY_LABEL,
+    priority_order = decide.priority_order, party_engaged = decide.party_engaged })
 
 ------------------------------------------------------------------------
 -- Main tick
 ------------------------------------------------------------------------
 party.init(settings, state, {
     log = log, recently = recently, mark = mark, run_toward = run_toward, stop_running = stop_running,
-    party_engaged = party_engaged, leader_mob = leader_mob, face = face,
+    party_engaged = decide.party_engaged, leader_mob = leader_mob, face = face,
 })
 hud.init(settings, state, { log = log })
-combat.init(settings, state, { log = log, recently = recently, mark = mark, leader_mob = leader_mob, leader_target = leader_target,
+combat.init(settings, state, { log = log, recently = recently, mark = mark, leader_mob = leader_mob, wake = wake,
+    mob_far_from_camp = party.mob_far_from_camp,
     face = face, try_cast = try_cast, farm_has_pull = function() return farm.has_pull() end })
 share.init(settings, state, { log = log })
 safety.init(settings, state, { log = log, recently = recently, mark = mark, stop_running = stop_running })
+paths.init(settings, state, { log = log, recently = recently, mark = mark })
+zonelines.init(settings, state, { log = log, stop_running = stop_running })
+nav.init(settings, state, { log = log })
 team.init(settings, state, {
-    log = log, store = store.save, save_profile = save_profile, order = party.order,
-    load_profile = function(p) load_profile(p) end,
+    log = log, store = store.save, save_profile = profiles.save_profile, order = party.order,
+    load_profile = function(p) profiles.load_profile(p) end,
 })
 travel.init(settings, state, {
-    log = log, recently = recently, mark = mark, try_cast = try_cast, party_engaged = party_engaged,
+    log = log, recently = recently, mark = mark, try_cast = try_cast, party_engaged = decide.party_engaged,
     ability = util.ability, ability_ready = util.ability_ready,
 })
 update.init(settings, log, function() store.save(settings) end)
@@ -2197,32 +1041,33 @@ end
 quick.init(settings, state, { log = log })
 warp.init(settings, state, { log = log })
 stats.kill_hook = function(mob) farm.on_kill(mob) trials.on_kill(mob) blist.on_kill(mob) end
-trials.init(settings, state, { log = log, save = function() store.save(settings) send_profile() end })
+trials.init(settings, state, { log = log, save = function() store.save(settings) profiles.send_profile() end })
 stats.chain_hook = function(n) farm.on_points(n) end
 farm.init(settings, state, { log = log, run_toward = run_toward, stop_running = stop_running, face = face,
-    party_engaged = party_engaged, recently = recently, mark = mark, save = function() save_profile() store.save(settings) send_profile() end,
-    send = bridge.send })
-finish.init(settings, state, { log = log, use_ws = use_ws, ws_in_range = ws_in_range, recently = recently, mark = mark,
+    party_engaged = decide.party_engaged, recently = recently, mark = mark, save = function() profiles.save_profile() store.save(settings) profiles.send_profile() end,
+    send = bridge.send, detouring = function() return safety.trying() end })
+finish.init(settings, state, { log = log, use_ws = use_ws, ws_in_range = decide.ws_in_range, recently = recently, mark = mark,
     save = function() store.save(settings) end })
 wschain.init(settings, state, { log = log, recently = recently, mark = mark })
 scfollow.init(settings, state, { log = log, recently = recently, mark = mark, use_ws = use_ws, amnesia = amnesia,
-    save = function() store.save(settings) end, am_need = am_need,
+    save = function() store.save(settings) end, am_need = decide.am_need,
     -- sc.steps owns the TP of every character listed in it (while the sc module is on): no rules for them
     in_sc_steps = function(player)
         if not settings.modules.sc then return false end
         local me = player.name:lower()
-        for _, s in ipairs(sc_steps()) do if s.who == me then return true end end
+        for _, s in ipairs(decide.sc_steps()) do if s.who == me then return true end end
         return false
     end })
 bufftime.init(settings, state, { save = function() store.save(settings) end })
 easyfarm.init(settings, state, { stop_running = function() return stop_running() end,
+    detouring = function() return safety.trying() end,
     run_toward = function(...) return run_toward(...) end, face = function(...) return face(...) end,
     recently = function(...) return recently(...) end, mark = function(...) return mark(...) end, log = function(...) return log(...) end,
     try_cast = function(...) return try_cast(...) end, use_ws = function(...) return use_ws(...) end,
     do_ws = function(player)                                         -- (vg_finish: no /attackoff holds under EasyFarm)
         local was = state.ef_gap
         state.ef_gap = true
-        local done = do_ws(player)
+        local done = decide.do_ws(player)
         state.ef_gap = was
         return done
     end,
@@ -2251,7 +1096,7 @@ bard.init(settings, state, {
         for _, a in ipairs(jobs.actions_for(p.main_job)) do
             if a.id == 'clarion_call' and engine.enabled(a, state.profile) then
                 local w = engine.effective(a, state.profile).when
-                if w ~= 'always' and not party_engaged(p) then return false end
+                if w ~= 'always' and not decide.party_engaged(p) then return false end
                 local ja = ja_ready('Clarion Call', p)
                 return ja and use_ja(ja, '<me>') or false
             end
@@ -2271,7 +1116,7 @@ strat.init(settings, state, {
     end,
 })
 link.init(settings, state, {
-    log = log, store = store.save, save_profile = save_profile, load_profile = function(p) load_profile(p) end,
+    log = log, store = store.save, save_profile = profiles.save_profile, load_profile = function(p) profiles.load_profile(p) end,
 })
 bridge.on_cfg = function(json)
     local player = windower.ffxi.get_player()
@@ -2280,25 +1125,31 @@ end
 support.init(settings, state, {
     log = log, recently = recently, mark = mark, cast = cast, use_ja = use_ja, try_cast = try_cast, silenced = silenced,
     amnesia = amnesia, party_members = party_members, buffs_of = buffs_of, battle_target = battle_target,
-    party_engaged = party_engaged, leader_mob = leader_mob, run_toward = run_toward, stop_running = stop_running,
+    party_engaged = decide.party_engaged, leader_mob = leader_mob, run_toward = run_toward, stop_running = stop_running,
     casting = casting, face = face,
 })
 mages.init(settings, state, {
     log = log, recently = recently, mark = mark, cast = cast, use_ja = use_ja, silenced = silenced,
     amnesia = amnesia, party_members = party_members, buffs_of = buffs_of, battle_target = battle_target,
-    party_engaged = party_engaged, leader_mob = leader_mob,
+    party_engaged = decide.party_engaged, leader_mob = leader_mob,
 })
 planner.init(settings, state, { party_members = party_members, casting = casting, send = bridge.send, silenced = silenced,
     enf_candidates = function(p) return mages.enfeebler_candidates(p) end })
 alts.init(settings, state, {
     log = log, bridge_log = function(m) bridge.log(m) end, recently = recently, mark = mark,
-    try_cast = try_cast, party_engaged = party_engaged,
+    try_cast = try_cast, party_engaged = decide.party_engaged,
 })
 
 -- What runs every pass before the decisions: route, resume, stats, farming upkeep, HUD, broadcasts (a helper since
 -- 1.4.0, so tick stays well under LuaJIT's 60-upvalue limit - see gate)
 local function housekeeping(player)
     record_route()
+    paths.load(player.name)              -- (once per character: its own learned paths and the others')
+    paths.save()                         -- (at most once a minute, only when something new was learned)
+    -- 1.7.7: zone exits (vg_zonelines) - walking back through one run into while farming, and where we are
+    zonelines.load(player.name)
+    local zme = windower.ffxi.get_mob_by_target('me')
+    if not zonelines.back_tick(zme) then zonelines.track(zme) end
     -- 1.6.0: trusts / resting / follow move from Farming to one place each, once per character (vg_merge160); here,
     -- with the character logged in, so it lands in his own section of the settings file
     if not state.merged160 then
@@ -2355,7 +1206,7 @@ local function gate(player)
         state.strat_now = ('%d/%d'):format(strat.charges(player), strat.max_charges(player))
     end
     state.why = nil
-    if prime_wake(player) then waiting('asleep: equipping a Prime weapon to wake up') return true end
+    if heal.prime_wake(player) then waiting('asleep: equipping a Prime weapon to wake up') return true end
     finish.learn_tick()          -- (measures the finisher's hit 1.5 s after it, busy or not: ws.after is 2.5 s, 1.4.0)
     if not can_act(player) then
         local inc = util.incapacitated(player.buffs)
@@ -2368,7 +1219,7 @@ local function gate(player)
 end
 
 -- MP and ammo upkeep after the job abilities (one upvalue for tick instead of three, see gate)
-local function do_upkeep(player) return do_mana(player) or do_temp_mp(player) or do_scavenge(player) end
+local function do_upkeep(player) return decide.do_mana(player) or heal.do_temp_mp(player) or heal.do_scavenge(player) end
 
 -- The leader moved in the last 1.5 s (his own position, not whether I'm still walking: an alt that can't reach its
 -- spot would otherwise never buff). For the decision pass's "buffs wait while following" (1.6.3).
@@ -2408,6 +1259,8 @@ local function tick()
         state.approach_mode_was = am
     end
     alts.alerts(player)
+    alts.healer_alarm(player)                                       -- (before the away pause: a paused healer still warns)
+    combat.watch_engage(player)                                     -- (log: seconds behind the leader's engage)
     if safety.away(player) then return end
     -- farming with EasyFarm's engine (vg_easyfarm): it drives the farming - targets, moving, pulling, its lists,
     -- resting, trusts. When it has nothing to do this pass, the character's own job features (songs, cures, buffs,
@@ -2420,8 +1273,11 @@ local function tick()
         -- raising, curing and removing ailments come before EasyFarm's actions: a dying party member can't wait for
         -- a gap in its Battle list
         if settings.farm.ef_jobs ~= false and (player.status == 0 or player.status == 1) and can_act(player)
-            and (strat.run_queue() or do_urgent_items(player) or charm.tick(player) or do_raise(player) or do_heal(player) or do_status(player) or do_items(player)) then return end
+            and (strat.run_queue() or heal.do_urgent_items(player) or charm.tick(player) or heal.do_raise(player) or heal.do_heal(player) or heal.do_status(player) or heal.do_items(player)) then return end
         -- (1.6.0: the job's own turn always follows - it is how the character fights now; farm.ef_jobs is no more)
+        -- 1.7.3 (his report 2026-12-11, "verin was just running into boxes"): the stuck watch runs before EasyFarm's
+        -- pass too - it returned before gate(), so EasyFarm walks never got the go-around detour
+        if easyfarm.active() then safety.watch(player) end
         if easyfarm.tick(player) then return end
         ef_gap = true
         state.ef_gap = true                                          -- (vg_finish: no /attackoff holds then)
@@ -2434,7 +1290,7 @@ local function tick()
         if ef_gap then return end                                   -- (EasyFarm's Rest decides when to get up)
         if farm.rest_check(player) then return end                 -- resting at camp: up when a mob shows up
         if farm.rest_called_check(player) then return end          -- the farmer asked me to rest: up when full
-        if not travel.rest_stand(player) then do_rest(player) end
+        if not travel.rest_stand(player) then decide.do_rest(player) end
         return
     end
     -- 1.6.1 (his report 2026-12-04, "my alt is not following"): mounted (status 85, mount sync) the alt still rides after
@@ -2459,7 +1315,7 @@ local function tick()
     end
     if not ef_gap and travel.tick(player) then return end
     if not ef_gap and combat.tick(player) then return end           -- (assist / self-defense: EasyFarm targets)
-    if desync_check(player) then return end                          -- (only re-sends a fight we're already in)
+    if decide.desync_check(player) then return end                          -- (only re-sends a fight we're already in)
     if not ef_gap and combat.on_engage(player) then return end      -- (once per new mob; a farm pull wins)
 
     if settings.modules.triggers and triggers.run(settings, player, state) then
@@ -2467,8 +1323,8 @@ local function tick()
         return
     end
 
-    if not state.profile then load_profile(player) end
-    local ctx = make_ctx(player)
+    if not state.profile then profiles.load_profile(player) end
+    local ctx = profiles.make_ctx(player)
     local pr = state.profile
 
     if state.farm_bringing and not ef_gap then return end           -- running a mob back to camp: nothing else now
@@ -2483,13 +1339,13 @@ local function tick()
     -- A mob being finished with a set weapon skill (vg_finish): the others leave it alone, the finisher waits for TP.
     -- Only curing, buffing and songs then.
     if not ef_gap and (finish.held(player) or finish.waiting(player)) then
-        local _ = do_raise(player) or do_heal(player) or do_status(player) or do_geo(player) or do_songs(player)
-            or do_buffs(player)
+        local _ = heal.do_raise(player) or heal.do_heal(player) or heal.do_status(player) or decide.do_geo(player) or decide.do_songs(player)
+            or decide.do_buffs(player)
         return
     end
     -- a bard's songs come right after raise / cures / status removal (Singer's order): behind steps, Elegy and the rest
     -- the Troubadour minute ran out before the songs were done (2026-10-18)
-    local function bard_first() return player.main_job == 'BRD' and (do_songs(player) or support.pianissimo(player)) end
+    local function bard_first() return player.main_job == 'BRD' and (decide.do_songs(player) or support.pianissimo(player)) end
     -- (with EasyFarm's engine in charge, ef_gap: no assist / pull / rest / farming of our own; the Combat tab's rules are
     -- run by the engine then, so not here too; the weapon skill only when the Weaponskill rules are empty)
     local function vg_only(f) return function(...) if ef_gap then return false end return f(...) end end
@@ -2502,41 +1358,41 @@ local function tick()
         end
     end
     -- (1.6.0: trusts are the Team tab's list, called while farming too - the engine has no trust list any more)
-    local do_assist, do_rest, do_ws = vg_only(do_assist), vg_only(do_rest), unless_list('ws', do_ws)
+    local do_assist, do_rest, do_ws = vg_only(combat.assist), vg_only(decide.do_rest), unless_list('ws', decide.do_ws)
     local farm_pull, farm_tick, blist_tick = vg_only(farm.pull), vg_only(farm.tick), vg_only(blist.tick)
     -- the twelve groups, in the order picked for this job (the Job tab's Priority box)
     local groups = {
-        raise = function() return do_raise(player) end,
-        cures = function() return do_heal(player) end,
-        ailments = function() return do_status(player) or do_items(player) end,
-        songs = function() return bard_first() or do_songs(player) or support.pianissimo(player) end,
+        raise = function() return heal.do_raise(player) end,
+        cures = function() return heal.do_heal(player) end,
+        ailments = function() return heal.do_status(player) or heal.do_items(player) end,
+        songs = function() return bard_first() or decide.do_songs(player) or support.pianissimo(player) end,
         -- (support.hate_spell first: once per new mob, the healer's hate spell; 1.3.0 audit 2.8)
         fighting = function() return support.hate_spell(player) or blist_tick(player) or strat.arts(player) or mages.crowd(player) or do_assist(player) or farm_pull(player) end,
-        abilities = function() return support.double_up(ctx, engine) or support.quick_draw(player, pr) or mages.bar(player) or engine.run(ctx, pr, pre_ws_filter) end,
+        abilities = function() return support.double_up(ctx, engine) or support.quick_draw(player, pr) or mages.bar(player) or engine.run(ctx, pr, profiles.pre_ws_filter) end,
         -- weapon skill owners in order: sc.steps (do_skillchain), then a reactive follow-up (vg_scfollow), then do_ws
-        ws = function() return do_skillchain(player) or scfollow.tick(player) or do_ws(player) end,
-        bursts = function() return sortie.proc(player) or do_burst(player) or mages.finisher(player) or mages.storm(player) or mages.sch(player) end,
+        ws = function() return decide.do_skillchain(player) or scfollow.tick(player) or do_ws(player) end,
+        bursts = function() return sortie.proc(player) or decide.do_burst(player) or mages.finisher(player) or mages.storm(player) or mages.sch(player) end,
         -- (do_temp_mp after do_mana: the free MP - Sublimation: Complete, Convert, Devotion - before a scarce item)
-        abilities2 = function() return engine.run(ctx, pr, normal_filter) or do_upkeep(player) end,
+        abilities2 = function() return engine.run(ctx, pr, profiles.normal_filter) or do_upkeep(player) end,
         -- enfeebling owners: the enfeebler (mages.enfeebler, when enfeebler.on) else do_debuff - never both
-        enfeebles = function() return do_dispel(player) or mages.enfeebler(player) or do_debuff(player) end,
-        geo = function() return support.radial(player) or do_geo(player) end,
-        buffs = function() return do_buffs(player) end,
+        enfeebles = function() return decide.do_dispel(player) or mages.enfeebler(player) or decide.do_debuff(player) end,
+        geo = function() return support.radial(player) or decide.do_geo(player) end,
+        buffs = function() return decide.do_buffs(player) end,
     }
-    if do_urgent_items(player) then return end                     -- my own Doom / Silence: before everything
+    if heal.do_urgent_items(player) then return end                     -- my own Doom / Silence: before everything
     if charm.tick(player) then return end                           -- a charmed party member: asleep before he hurts anyone
     -- 1.6.3 (his report 2026-12-05, "the bot stops to cast then cant keep up"): following a leader who is walking, out
     -- of a fight, only what can't wait is cast (raise, cures, ailments); buffs, songs, storms, bubbles, trusts, food wait
     -- until the leader stops - each cast stood the alt still while he walked on. Abilities don't stop the walk: kept.
     local walking = not ef_gap and not settings.modules.farm and settings.modules.follow and player.status == 0
-        and not party_engaged(player) and leader_walking(player)
+        and not decide.party_engaged(player) and leader_walking(player)
     local URGENT = {raise = true, cures = true, ailments = true, fighting = true, abilities = true, ws = true}
     state.walk_hold = walking or nil                               -- (the status box can say so; no chat line: he walks a lot)
-    for _, k in ipairs(priority_order(player.main_job)) do
+    for _, k in ipairs(decide.priority_order(player.main_job)) do
         if (not walking or URGENT[k]) and groups[k]() then return end
     end
     if walking then return end
-    local _ = alts.upkeep(player) or do_rest(player) or do_trusts(player) or farm_tick(player)
+    local _ = alts.upkeep(player) or do_rest(player) or decide.do_trusts(player) or farm_tick(player)
 end
 
 local guarded_move = crash.guard('movement', move_step)
@@ -2563,7 +1419,7 @@ windower.register_event('prerender', function()
     -- the fast movement passes may carry on what this pass's movement step did (see move_step)
     in_move, fast_pass = false, false
     state.fast_move_ok = state.move_ran and ((state.running and state.run_by == 'move') or (not state.running and not state.move_wanted))
-    if state.profile and t - state.profile_sent > 15 then crash.guard('sending the setup to the app', send_profile)() end
+    if state.profile and t - state.profile_sent > 15 then crash.guard('sending the setup to the app', profiles.send_profile)() end
     -- talking to the app: a problem here is reported once a minute (crash report), not every second in chat
     crash.guard('talking to Vanguard Control', bridge.poll)(settings, state)
 end)
@@ -2632,6 +1488,7 @@ windower.register_event('incoming chunk', function(id, data)
         if p and data:unpack('I', 0x24 + 1) == p.id then
             local st = data:byte(0x30 + 1)
             if st ~= state.srv_status then state.srv_status, state.srv_status_at = st, now() end
+            if st == 1 then combat.engaged_now() end      -- (2.7: engaged - the wait after /attack ends, a pass now)
         end
         return
     end
@@ -2787,11 +1644,13 @@ windower.register_event('action message', function(actor_id, target_id, actor_in
     if me and actor_id == me.id and JA_REFUSED[message_id] then ja_answered(nil) end
     if me and actor_id == me.id and MA_REFUSED[message_id] then ma_refused(me) end
     if me and actor_id == me.id and WS_REFUSED[message_id] then ws_refused() end
+    if me and actor_id == me.id and settings.modules.triggers then triggers.on_message(message_id) end   -- (a reaction refused)
     if me and actor_id == me.id and message_id == 4 then melee_short(target_id) end
     if me and actor_id == me.id and message_id == 216 then mark('no_ammo') end     -- (do_scavenge)
     if me and actor_id == me.id and CANT_SEE_MSGS[message_id] then cant_see(target_id, me) end
     -- one of our songs wore off us / was dispelled (vg_bard keeps its song slots like Singer)
     if me and target_id == me.id and song_gone_msgs[message_id] then bard.on_lost(p1) end
+    mages.on_dispel_message(target_id, message_id, p1, res)       -- (the mob's buff wore off: no dispel needed, 2.8)
     -- a debuff of ours wore off a mob (Elegy, Dia, Slow...): cast it again. Once landed it used to count as done for
     -- that mob for good, so on a long fight it was never put back (2026-10-19 BARD round)
     local rec = song_gone_msgs[message_id] and state.debuffs[target_id]
@@ -2833,6 +1692,7 @@ windower.register_event('action', function(act)
     local first = act.targets and act.targets[1]
     local first_action = first and first.actions and first.actions[1]
     mages.on_action(act, player, res)
+    stats.on_action(act, player, res)             -- (the combat report: chains, bursts, dispels, resists - 2.8)
     dancer.on_action(act, player)                 -- (a Step's Daze level on the mob, 1.7.0)
     -- Sortie: Degei / Aita's TP moves, and a proc element landing on them (anyone's spell)
     if act.category == 11 then
@@ -2893,7 +1753,7 @@ windower.register_event('action', function(act)
                 for _, t in ipairs(act.targets or {}) do
                     local a1 = t.actions and t.actions[1]
                     local mb = a1 and no_effect_msgs[a1.message] and windower.ffxi.get_mob_by_id(t.id)
-                    if mb and mb.name then state.na_hold[spell.en .. '>' .. mb.name:lower()] = now() + NA_HOLD end
+                    if mb and mb.name then state.na_hold[spell.en .. '>' .. mb.name:lower()] = now() + heal.NA_HOLD end
                 end
             end
             -- one of my cures landed: learn how much it heals on this job (vg_cure)
@@ -2959,12 +1819,12 @@ windower.register_event('action', function(act)
         end
     end
 
-    -- Weapon skills by anyone: advance our skillchain tracker.
-    if act.category == 3 and first then
+    -- Weapon skills by anyone: advance our skillchain tracker - only when it landed (a miss is no step, 1.6)
+    if act.category == 3 and first and wschain.landed(act) then
         local actor = windower.ffxi.get_mob_by_id(act.actor_id)
         local ws = res.weapon_skills[act.param]
         if actor and ws then
-            local steps = sc_steps()
+            local steps = decide.sc_steps()
             local nxt = steps[state.sc.step + 1]
             if nxt and nxt.who == actor.name:lower() and nxt.ws:lower() == ws.en:lower() then
                 state.sc = { target = first.id, step = state.sc.step + 1, time = now() }
@@ -2978,9 +1838,9 @@ windower.register_event('action', function(act)
     -- Burst window closes when a LATER weapon skill lands on that mob (1.2.0, Silmaril audit 2.3): the skillchain is
     -- over, a burst now would be a plain nuke. The weapon skill that made the skillchain carries the skillchain
     -- add-effect and re-opens the window just below, so it never closes its own window (a 3rd step that chains again
-    -- opens a new one). A missed weapon skill (message 188) doesn't count.
+    -- opens a new one). A weapon skill that didn't land (miss, shadows, dodged, no effect: wschain.landed) doesn't count.
     if act.category == 3 and first and state.burst and state.burst.target == first.id and res.weapon_skills[act.param]
-        and not (first_action and first_action.message == 188) then
+        and wschain.landed(act) then
         local makes_sc = first_action and first_action.has_add_effect and util.skillchain_by_msg[first_action.add_effect_message]
         if not makes_sc then
             state.burst = nil
@@ -3015,7 +1875,7 @@ windower.register_event('action', function(act)
                 local bname = (b and b.en) or (mv and mv.buff) or 'a buff'
                 local ok = util.dispellable(bname) and not (mv and not gained and mv.dispel == false)
                 state.mob_buff = { id = act.actor_id, name = bname, move = mv and mv.move, at = now() }
-                if ok then state.dispel_until = now() + 10 end
+                if ok then state.dispel_until = now() + 10; mages.dispel_new_buff(act.actor_id) end
                 if settings.modules.dispel and not recently('mobbuff:' .. bname, 5) then
                     mark('mobbuff:' .. bname)
                     log(('%s gained %s%s'):format(actor.name, bname, ok and ' - dispelling' or " - it can't be dispelled, skipping"))
@@ -3035,7 +1895,7 @@ end)
 windower.register_event('incoming text', function(original, modified, mode)
     -- the app's read-only Game chat tab (1.3.0, CurePlease audit 3.3): kept only while Vanguard Control is there
     pcall(bridge.on_text, original, mode)        -- (never stops the readers below; nothing in it yields)
-    if settings.modules.triggers then triggers.note_chat(original) end
+    if settings.modules.triggers then triggers.note_chat(original, mode) end
     if settings.modules.farm then farm.on_text(original) end
     trials.on_text(original)
     sortie.on_text(original)
@@ -3051,7 +1911,10 @@ windower.register_event('zone change', function(new_id, old_id)
     local was_running = settings.enabled
     stop_running()
     warp.on_zone()
+    local ran_out = zonelines.on_zone(new_id, old_id)       -- (1.7.7: ran through a zone exit while farming: goes back)
     farm.on_zone(new_id, old_id)
+    nav.zone_change()                                 -- (Phase 2 2.2: the old zone's map is let go now)
+    if ran_out then state.farm_rezone = { zone = tonumber(old_id), t = now(), force = true } end
     sortie.on_zone(new_id)
     sortiemap.on_zone() scan.on_zone()
     state.party_buffs, state.debuffs, state.burst = {}, {}, nil
@@ -3060,7 +1923,7 @@ windower.register_event('zone change', function(new_id, old_id)
     scfollow.on_zone()
     state.qd_no_card = nil                            -- (Quick Draw: "no card" said again once per zone)
     state.busy_until = now() + 5
-    state.farm_pulled, state.farm_pull_try, state.route, state.wp, state.resting = {}, {}, nil, 1, false
+    state.farm_pulled, state.farm_pull_try, state.route, state.wp, state.resting, state.wp_route = {}, {}, nil, 1, false, nil
     state.action_once = {}
     state.zone_push_until, state.zone_push = nil, nil
     if settings.pause_on_zone and was_running then
@@ -3078,6 +1941,8 @@ windower.register_event('ipc message', function(msg)
     if not player then return end
     local to, from, text = msg:match('^vg_alert (%S+) ([^|]+)|(.+)$')
     if to then alts.on_alert(player, to, from, text) return end
+    local rfrom2, rkey, rwp, rdir, rx, ry, rz = msg:match('^vg_froute (%S+) (%S+) (%d+) (%-?%d+) (%-?[%d%.]+) (%-?[%d%.]+) (%d+)$')
+    if rfrom2 then farm.on_route_ipc(rfrom2, rkey, rwp, rdir, rx, ry, rz) return end
     local frest = msg:match('^vg_farmrest (%S+)$')
     if frest then farm.on_rest_call(player, frest) return end
     local fmob, ffrom = msg:match('^vg_finish (%d+) (%S+)$')
@@ -3105,13 +1970,15 @@ windower.register_event('ipc message', function(msg)
     local sname, sleader, sjob, shp, smp, stp, sdist, sdo = msg:match('^vg_status (%S+) (%S+) (%S+) (%-?%d+) (%-?%d+) (%-?%d+) (%-?%d+) (%S+)$')
     if sname then hud.on_status(player, sname, sleader, sjob, shp, smp, stp, sdist, sdo) return end
     local rfrom, rarg = msg:match('^vg_rolls (%S+) (%S+)$')
-    if rfrom then support.on_rolls(player, rfrom, rarg, apply_rolls) return end
+    if rfrom then support.on_rolls(player, rfrom, rarg, profiles.apply_rolls) return end
     local bfrom, bel, bst = msg:match('^vg_bar (%S+) (%a+) (%S+)$')
     if bfrom then mages.on_bar(player, bfrom, bel, bst) return end
     local scmob, scfrom, scsecs = msg:match('^vg_scf (%d+) (%S+) ([%d.]+)$')
     if scmob then scfollow.on_ipc(player, scmob, scfrom, scsecs) return end
     local slmob, slsecs = msg:match('^vg_sleep (%d+) (%d+)$')
     if slmob then mages.on_sleep(slmob, slsecs) return end
+    local imob = msg:match('^vg_sleepimm (%d+)$')
+    if imob then share.on_sleep_immune(imob) return end
     local hname, hleader, hjob = msg:match('^vg_hello (%S+) (%S+) ?(%a*)$')
     if hname then
         party.on_hello(hname, hleader)
@@ -3128,50 +1995,7 @@ windower.register_event('ipc message', function(msg)
     if who and who:lower() == player.name:lower() then windower.send_command('vg ' .. cmd) end
 end)
 
--- the farming key (picked in the app): starts / stops / resumes farming from the game window
-local FARM_KEYS = { ['^f8'] = true, ['^f9'] = true, ['^f10'] = true, ['!f9'] = true }
-local function farm_key(on, key)
-    key = key or settings.farm.hotkey
-    if key and FARM_KEYS[key] then windower.send_command(on and ('bind %s vg farming toggle'):format(key) or ('unbind ' .. key)) end
-end
-
-windower.register_event('load', function()
-    cure.repair()                      -- (empty settings entries read back as tables: strings again, 1.4.1)
-    bridge.start(settings)
-    if settings.keys then bind_keys(true) end
-    quick.hk_bind_all(true)
-    farm_key(true)
-    if windower.ffxi.get_info().logged_in then load_profile() bard.read_last_buffs() end
-    update.on_load()
-end)
-windower.register_event('login', function() coroutine.schedule(function() load_profile() end, 5) end)
-windower.register_event('job change', function()
-    -- his request: stop the bot when the job changes (main or sub)
-    if settings.stop_on_job and (settings.enabled or settings.modules.farm) then
-        local player = windower.ffxi.get_player()
-        if settings.modules.farm then farm.send_run(player, 'changed job') farm.treasure(false) end
-        settings.enabled, settings.modules.farm = false, false
-        stop_running()
-        store.save(settings)
-        log('Stopped: changed job (press Start / Run again when you want it)')
-        coroutine.schedule(function() load_profile() settings.modules.farm = false end, 2)
-        return
-    end
-    coroutine.schedule(function() load_profile() end, 2)
-end)
-windower.register_event('unload', function()
-    -- running (or farming) when unloaded: carry on if it's loaded again within 90 s (a reload)
-    settings.resume_until = settings.enabled and (os.time() + 90) or 0
-    pcall(store.save, settings)
-    stop_running() bridge.stop() hud.destroy() sortiemap.destroy()
-    if settings.keys then bind_keys(false) end
-    quick.hk_bind_all(false)
-    farm_key(false)
-end)
-
-------------------------------------------------------------------------
--- Commands
-------------------------------------------------------------------------
+-- (declared before the load / unload events, which use it)
 -- Hotkeys for alt orders on the leader (Byrth's dualboxing guide: one key per order). Windower binds only.
 local KEYS = {
     { '^f1', 'vg holdtoggle', 'hold / come' }, { '^f2', 'vg retreat', 'retreat' }, { '^f3', 'vg camptoggle', 'camp here / camp off' },
@@ -3182,6 +2006,63 @@ local function bind_keys(on)
     for _, k in ipairs(KEYS) do windower.send_command(on and ('bind %s %s'):format(k[1], k[2]) or ('unbind %s'):format(k[1])) end
 end
 
+-- the farming key (picked in the app): starts / stops / resumes farming from the game window
+local FARM_KEYS = { ['^f8'] = true, ['^f9'] = true, ['^f10'] = true, ['!f9'] = true }
+local function farm_key(on, key)
+    key = key or settings.farm.hotkey
+    if key and FARM_KEYS[key] then windower.send_command(on and ('bind %s vg farming toggle'):format(key) or ('unbind ' .. key)) end
+end
+
+windower.register_event('load', function()
+    cure.repair()                      -- (empty settings entries read back as tables: strings again, 1.4.1)
+    do                                 -- (reaction rules that can never work: removed, saved, said - 1.9.3)
+        local gone = require('vg_triggers').cleanup(settings)
+        if #gone > 0 then
+            store.save(settings)
+            log('Removed reaction rules that can never work (a monster-only spell on yourself): ' .. table.concat(gone, ', '))
+        end
+    end
+    bridge.start(settings)
+    if settings.keys then bind_keys(true) end
+    quick.hk_bind_all(true)
+    farm_key(true)
+    if windower.ffxi.get_info().logged_in then profiles.load_profile() bard.read_last_buffs() end
+    update.on_load()
+end)
+-- (scheduled jobs run guarded like the events: an error is a crash report, not red text - Phase 1 item 1.10; nothing
+-- in them yields)
+windower.register_event('login', function() coroutine.schedule(crash.guard('login: job profile', function() profiles.load_profile() end), 5) end)
+windower.register_event('job change', function()
+    -- his request: stop the bot when the job changes (main or sub)
+    if settings.stop_on_job and (settings.enabled or settings.modules.farm) then
+        local player = windower.ffxi.get_player()
+        if settings.modules.farm then farm.send_run(player, 'changed job') farm.treasure(false) end
+        settings.enabled, settings.modules.farm = false, false
+        stop_running()
+        store.save(settings)
+        log('Stopped: changed job (press Start / Run again when you want it)')
+        coroutine.schedule(crash.guard('job change: job profile', function() profiles.load_profile() settings.modules.farm = false end), 2)
+        return
+    end
+    coroutine.schedule(crash.guard('job change: job profile', function() profiles.load_profile() end), 2)
+end)
+windower.register_event('unload', function()
+    -- running (or farming) when unloaded: carry on if it's loaded again within 90 s (a reload)
+    settings.resume_until = settings.enabled and (os.time() + 90) or 0
+    pcall(store.save, settings)
+    pcall(paths.save, true)
+    -- (always, not only when it thinks it is running: his report 2026-12-12, CharB kept running into a wall after
+    -- //lua u vanguard - the game keeps running the last way it was told until told to stop)
+    pcall(windower.ffxi.run, false) state.running = false
+    bridge.stop() hud.destroy() sortiemap.destroy()
+    if settings.keys then bind_keys(false) end
+    quick.hk_bind_all(false)
+    farm_key(false)
+end)
+
+------------------------------------------------------------------------
+-- Commands
+------------------------------------------------------------------------
 local presets = {
     melee  = {follow = true, assist = true, ws = true},
     healer = {follow = true, heal = true, raise = true, cleanse = true, buffs = true},
@@ -3215,10 +2096,12 @@ local help = [[Vanguard commands (//vg ...):
                                     debuff dispel triggers rest mana trusts farm
   preset melee|healer|bard|geo|nuker|farmer|curer|none
   route record | stop | clear | show  record a farming route by walking it
+  paths | paths clear | paths clear all   learned ways round things: how many | forget this zone | forget all
   set <section.key> <value>         e.g. set ws.name Savage Blade | set heal.cure_at 70
   trigger add <rule> | trigger list | trigger clear
   bar <element> [status] | off      keep Bar-element + Bar-status up (leader: on every alt)
   sleep on|off                      sleep extra mobs that attack the party
+  report                            combat report: skillchains, bursts, dispels landed/tried, resists
   enfeebler on|off|count N|mobs <a,b>|pull on|off|stay on|off   keep up to N mobs enfeebled (off by default)
   warp                              warp home (Warp spell, Instant Warp or Warp Ring)
   rolls melee|magic|accuracy|...    Corsair roll set (leader: sent to the Corsair)
@@ -3239,7 +2122,7 @@ windower.register_event('addon command', function(cmd, ...)
 
     if cmd == 'on' or cmd == 'off' then
         settings.enabled = (cmd == 'on')
-        if not settings.enabled then stop_running() end
+        if not settings.enabled then windower.ffxi.run(false) state.running = false end   -- (always: see unload)
         log(settings.enabled and 'enabled' or 'disabled')
     elseif cmd == 'toggle' then
         windower.send_command('vg ' .. (settings.enabled and 'off' or 'on'))
@@ -3248,7 +2131,7 @@ windower.register_event('addon command', function(cmd, ...)
         if settings.leader:lower() == 'none' then settings.leader = '' end
         store.save(settings)
         log('leader: ' .. (settings.leader ~= '' and settings.leader or 'none'))
-        send_profile()
+        profiles.send_profile()
     -- "ws <weapon skill>" (the app's Weapon skill menu) sets the weapon skill; only "ws on|off|toggle" is the module
     -- switch. (It used to land here and switch weapon skills OFF: "ws Atonement" -> "ws: off".)
     elseif settings.modules[cmd] ~= nil and not (cmd == 'ws'
@@ -3258,8 +2141,8 @@ windower.register_event('addon command', function(cmd, ...)
         else settings.modules[cmd] = (v == 'on' or v == 'true') end
         if cmd == 'follow' and not settings.modules.follow then stop_running() end
         log(cmd .. ': ' .. (settings.modules[cmd] and 'on' or 'off'))
-        save_profile()
-        send_profile()
+        profiles.save_profile()
+        profiles.send_profile()
     elseif cmd == 'alerts' or cmd == 'mountsync' or cmd == 'upkeep' or cmd == 'hud' or cmd == 'stealth' or cmd == 'restsync' then
         local key = (cmd == 'mountsync') and 'mount' or cmd
         local v = (args[1] or 'toggle'):lower()
@@ -3300,7 +2183,7 @@ windower.register_event('addon command', function(cmd, ...)
         if sub == 'add' and name:match('^%a+$') then keep[#keep + 1] = name:sub(1, 1):upper() .. name:sub(2):lower() end
         settings.heal.watch = table.concat(keep, ',')
         log('Also curing (outside the party): ' .. (settings.heal.watch ~= '' and settings.heal.watch or 'nobody'))
-        store.save(settings) send_profile()
+        store.save(settings) profiles.send_profile()
     elseif cmd == 'curetier' or cmd == 'curagatier' then
         local val = table.remove(args)
         local name = table.concat(args, ' ')
@@ -3311,7 +2194,7 @@ windower.register_event('addon command', function(cmd, ...)
             if val == 'on' or val == 'off' then
                 cure.set_off(sp.en, val == 'off')
                 log(('%s: %s for curing on this job'):format(sp.en, val == 'off' and 'not used' or 'used'))
-                store.save(settings) send_profile()
+                store.save(settings) profiles.send_profile()
             else log('Usage: //vg curetier Magic Fruit on|off') end
         elseif not sp or not sp.en:find(family) or (cmd == 'curetier' and sp.en:find('^Curaga')) then
             log('Usage: //vg curetier Cure IV 650|off   //vg curagatier Curaga III on|off')
@@ -3327,7 +2210,7 @@ windower.register_event('addon command', function(cmd, ...)
             local out = {}
             for _, n in ipairs(order) do out[#out + 1] = ('%s:%d'):format(n, t[n] or DEFAULT[n]) end
             settings.heal.tiers = table.concat(out, ',')
-            store.save(settings) send_profile()
+            store.save(settings) profiles.send_profile()
         else
             local out = {}
             for _, n in ipairs(util.split(settings.heal.curagas or '', ',')) do
@@ -3336,7 +2219,7 @@ windower.register_event('addon command', function(cmd, ...)
             if val == 'on' then out[#out + 1] = sp.en end
             cure.set_off(sp.en, val ~= 'on')
             settings.heal.curagas = table.concat(out, ',')
-            store.save(settings) send_profile()
+            store.save(settings) profiles.send_profile()
         end
     elseif cmd == 'stratspell' then
         -- from the panel's Stratagems tab: //vg stratspell <list> on|off <spell>  |  //vg stratspell <list> clear
@@ -3344,7 +2227,7 @@ windower.register_event('addon command', function(cmd, ...)
         local ok, why = strat.toggle(list, what, table.concat(args, ' ', 3))
         if ok then
             store.save(settings)
-            send_profile()
+            profiles.send_profile()
         else
             log('Stratagem list: ' .. tostring(why))
         end
@@ -3354,21 +2237,21 @@ windower.register_event('addon command', function(cmd, ...)
         local id, how = args[1], (args[2] or ''):lower()
         if id == 'reset' then id, how = '', 'reset' end
         if pr and engine.move(pr.job, pr, id, how) then
-            save_profile()
-            send_profile()
+            profiles.save_profile()
+            profiles.send_profile()
         end
     elseif cmd == 'actopt' then
         if link.actopt(state.profile, args[1], args[2], args[3]) then
-            save_profile()
-            send_profile()
+            profiles.save_profile()
+            profiles.send_profile()
         end
     elseif cmd == 'actpre' then
         -- "use these abilities first" (Diffusion before Mighty Guard...): //vg actpre <id> add|del <ability> | clear | default | mode | ub
         local pr, base = state.profile, nil
         for _, a in ipairs(pr and jobs.actions_for(pr.job) or {}) do if a.id == args[1] then base = a.pre end end
         if link.actpre(pr, args[1], args[2], table.concat(args, ' ', 3), base) then
-            save_profile()
-            send_profile()
+            profiles.save_profile()
+            profiles.send_profile()
         end
     elseif cmd == 'hotkey' then
         -- from the app: //vg hotkey set <key> <who> <kind> <target> [name]  |  //vg hotkey clear <key>
@@ -3376,7 +2259,7 @@ windower.register_event('addon command', function(cmd, ...)
         local ok = false
         if sub == 'set' then ok = quick.hk_set(key, args[3], args[4], args[5], table.concat(args, ' ', 6))
         elseif sub == 'clear' then ok = quick.hk_clear(key) end
-        if ok then store.save(settings) send_profile() log(('Hotkey %s %s'):format(key, sub == 'set' and 'set' or 'cleared'))
+        if ok then store.save(settings) profiles.send_profile() log(('Hotkey %s %s'):format(key, sub == 'set' and 'set' or 'cleared'))
         else log('Hotkey: not changed') end
     elseif cmd == 'nearby' then
         -- the app's "Look around": mobs near this character, grouped by name
@@ -3385,7 +2268,7 @@ windower.register_event('addon command', function(cmd, ...)
     elseif cmd == 'farmlist' then
         if quick.farmlist((args[1] or ''):lower(), (args[2] or ''):lower(), table.concat(args, ' ', 3)) then
             store.save(settings)
-            send_profile()
+            profiles.send_profile()
         end
     elseif cmd == 'hk' then
         quick.hk_press(windower.ffxi.get_player(), args[1])
@@ -3412,6 +2295,8 @@ windower.register_event('addon command', function(cmd, ...)
     elseif cmd == 'why' then
         if state.why then log('Waiting now: ' .. state.why) else log('Not waiting on anything right now.') end
         for _, w in ipairs(state.why_hist) do log(('  %4.0f s ago: %s'):format(now() - w.at, w.text)) end
+    elseif cmd == 'report' then
+        for _, line in ipairs(stats.report_lines()) do log(line) end
     elseif cmd == 'stats' then
         if (args[1] or ''):lower() == 'reset' then stats.reset() log('Session stats reset') end
         local t = stats.get()
@@ -3421,25 +2306,26 @@ windower.register_event('addon command', function(cmd, ...)
             log(('After a cast, the next action went %.2f s later on average (%d times, %.2f-%.2f s; wait setting %s s)')
                 :format(g.avg, g.n, g.min, g.max, tostring(settings.cast.tail)))
         end
+        for _, line in ipairs(stats.report_lines()) do log(line) end
     elseif cmd == 'reload' then
         log('Reloading Vanguard...')
         windower.send_command('lua reload vanguard')
     elseif cmd == 'rolls' then
-        support.rolls(windower.ffxi.get_player(), rest, apply_rolls)
+        support.rolls(windower.ffxi.get_player(), rest, profiles.apply_rolls)
     elseif cmd == 'pianissimo' then
         if (args[1] or ''):lower() == 'set' then
             -- from the panel: //vg pianissimo set <name> <1|2> <song|none>
-            if bard.pian_set(args[2], args[3], table.concat(args, ' ', 4)) then store.save(settings) send_profile() end
-        elseif support.set_pianissimo(rest) then store.save(settings) send_profile() end
+            if bard.pian_set(args[2], args[3], table.concat(args, ' ', 4)) then store.save(settings) profiles.send_profile() end
+        elseif support.set_pianissimo(rest) then store.save(settings) profiles.send_profile() end
     elseif cmd == 'priority' then
         -- the Job tab's Priority box: //vg priority up|down <group> | reset | set raise,cures,...
         local player = windower.ffxi.get_player()
         local job = player and player.main_job or ''
-        local order = priority_order(job)
+        local order = decide.priority_order(job)
         local sub, key = (args[1] or ''):lower(), (args[2] or ''):lower()
         if sub == 'reset' then
             order = nil
-        elseif (sub == 'up' or sub == 'down') and PRIORITY_LABEL[key] then
+        elseif (sub == 'up' or sub == 'down') and decide.PRIORITY_LABEL[key] then
             for i, k in ipairs(order) do
                 if k == key then
                     local j = sub == 'up' and i - 1 or i + 1
@@ -3450,13 +2336,13 @@ windower.register_event('addon command', function(cmd, ...)
         elseif sub == 'set' then
             settings.priorities = settings.priorities or {}
             util.job_set(settings.priorities, job, table.concat(args, ',', 2))
-            order = priority_order(job)
+            order = decide.priority_order(job)
         end
         settings.priorities = settings.priorities or {}
         util.job_set(settings.priorities, job, order and table.concat(order, ',') or '')
-        log('Priority (' .. job .. '): ' .. table.concat(priority_order(job), ' > '))
+        log('Priority (' .. job .. '): ' .. table.concat(decide.priority_order(job), ' > '))
         store.save(settings)
-        send_profile()
+        profiles.send_profile()
     elseif cmd == 'bufftime' then
         -- the Buffs tab: //vg bufftime <spell> <seconds|default>  (seconds before it wears off to cast it again)
         local secs = args[#args]
@@ -3465,14 +2351,14 @@ windower.register_event('addon command', function(cmd, ...)
             bufftime.set(name, secs)
             log(('%s: recast %s'):format(name, (secs == 'default') and 'with the general setting' or (secs .. ' s before it wears off')))
             store.save(settings)
-            send_profile()
+            profiles.send_profile()
         end
     elseif cmd == 'blist' then
         -- the Farming tab's battle lists (EasyFarm): //vg blist add|del|move|set <list> ...
         local okb, why = blist.command(args)
         if not okb then log('Battle list: ' .. tostring(why)) end
         store.save(settings)
-        send_profile()
+        profiles.send_profile()
     elseif cmd == 'custom' then
         -- the app's "Add your own": //vg custom add <ja|ma> <me|mob|leader> <name> | del <id>
         local sub = (args[1] or ''):lower()
@@ -3502,11 +2388,11 @@ windower.register_event('addon command', function(cmd, ...)
         settings.customs = settings.customs or {}
         util.job_set(settings.customs, job, table.concat(list, '+'))
         store.save(settings)
-        send_profile()
+        profiles.send_profile()
     elseif cmd == 'respawnforget' then
         farm.forget_respawn()
         log('Respawn times forgotten: learned again from the next kills')
-        send_profile()
+        profiles.send_profile()
     elseif cmd == 'scf' then
         -- reactive skillchains (vg_scfollow): //vg scf add <who>|<trigger>|<ws>|<delay> | list | clear [n] | on | off
         local sub = (args[1] or 'list'):lower()
@@ -3534,7 +2420,7 @@ windower.register_event('addon command', function(cmd, ...)
                 :format(l.n, l.avg, l.window, l.lag, l.max_delay))
         end
         store.save(settings)
-        send_profile()
+        profiles.send_profile()
     elseif cmd == 'wschain' then
         -- the app's weapon skill chain: //vg wschain slot <1-6> <ws|none> | load <chain name> | clear | save <name> | forget <name>
         local sub = (args[1] or ''):lower()
@@ -3566,7 +2452,7 @@ windower.register_event('addon command', function(cmd, ...)
         local now_ws = wschain.list()
         log('Weapon skill chain: ' .. (#now_ws > 0 and table.concat(now_ws, ' > ') .. (wschain.rep() and ' (repeat)' or '') or 'off'))
         store.save(settings)
-        save_profile() send_profile()
+        profiles.save_profile() profiles.send_profile()
     elseif cmd == 'resing' then
         -- //vg resing: sing every song again now (the panel's "Sing all songs again now")
         state.redo_at = now()
@@ -3581,7 +2467,7 @@ windower.register_event('addon command', function(cmd, ...)
             local out = {}
             for i = 1, 3 do if d[i] then out[#out + 1] = d[i] end end
             settings.songs.dummy = table.concat(out, ',')
-            store.save(settings) send_profile()
+            store.save(settings) profiles.send_profile()
             log('Dummy songs: ' .. (settings.songs.dummy ~= '' and settings.songs.dummy or 'none'))
         else
             log('Usage: //vg dummy 1|2|3 <song|none>   e.g. //vg dummy 1 Knight\'s Minne')
@@ -3594,7 +2480,7 @@ windower.register_event('addon command', function(cmd, ...)
             for _, n in ipairs(util.split(settings.songs.aoe_names, ',')) do if n:lower() ~= name:lower() then out[#out + 1] = n end end
             if v == 'on' then out[#out + 1] = name end
             settings.songs.aoe_names = table.concat(out, ',')
-            store.save(settings) send_profile()
+            store.save(settings) profiles.send_profile()
         end
     elseif cmd == 'bar' then
         if mages.set_bar(windower.ffxi.get_player(), args[1], args[2]) then store.save(settings) end
@@ -3604,11 +2490,11 @@ windower.register_event('addon command', function(cmd, ...)
         store.save(settings)
         log('Sleep extra mobs: ' .. (settings.mages.sleep and 'on' or 'off'))
     elseif cmd == 'enfeebler' or cmd == 'enf' then
-        if mages.enfeebler_cmd(args) then store.save(settings) send_profile() end
+        if mages.enfeebler_cmd(args) then store.save(settings) profiles.send_profile() end
     elseif cmd == 'chain' then
-        if mages.set_chain(args[1], args[2]) then store.save(settings) send_profile() end
+        if mages.set_chain(args[1], args[2]) then store.save(settings) profiles.send_profile() end
     elseif cmd == 'sortie' then
-        if mages.sortie(args[1]) then store.save(settings) send_profile() end
+        if mages.sortie(args[1]) then store.save(settings) profiles.send_profile() end
     elseif cmd == 'send' or cmd == 'sendall' then
         share.send(windower.ffxi.get_player(), cmd == 'send' and '*' or '**', rest)
     elseif cmd == 'sendto' then
@@ -3664,7 +2550,7 @@ windower.register_event('addon command', function(cmd, ...)
             local o = charm.order(windower.ffxi.get_player())
             log('Sleeps for a charmed member: ' .. (#o > 0 and table.concat(o, ' > ') or 'none'))
         else log('Usage: //vg charmsleep on|off   //vg charmsleep set Sleep II,Repose   //vg charmsleep none|reset') end
-        store.save(settings) send_profile()
+        store.save(settings) profiles.send_profile()
     elseif cmd == 'obey' then
         -- the app's Movement buttons, told to this character directly (the leader's game may be offline):
         -- //vg obey hold | come | retreat | camp off - as if the leader had sent it
@@ -3685,12 +2571,12 @@ windower.register_event('addon command', function(cmd, ...)
         settings.upkeep.food = (rest:lower() == 'off') and '' or rest
         store.save(settings)
         log(settings.upkeep.food ~= '' and ('Food upkeep: ' .. settings.upkeep.food) or 'Food upkeep off')
-        send_profile()
+        profiles.send_profile()
     elseif cmd == 'reraise' then
         settings.upkeep.reraise = (rest:lower() == 'off') and '' or rest
         store.save(settings)
         log(settings.upkeep.reraise ~= '' and ('Reraise upkeep: ' .. settings.upkeep.reraise) or 'Reraise upkeep off')
-        send_profile()
+        profiles.send_profile()
     elseif cmd == 'preset' then
         local p = presets[(args[1] or ''):lower()]
         for k in pairs(settings.modules) do settings.modules[k] = p and p[k] or false end
@@ -3699,8 +2585,8 @@ windower.register_event('addon command', function(cmd, ...)
         local path = table.remove(args, 1)
         if path and set_value(path, table.concat(args, ' ')) then
             log(path .. ' = ' .. table.concat(args, ' '))
-            save_profile()
-            send_profile()
+            profiles.save_profile()
+            profiles.send_profile()
         else
             log('unknown setting: ' .. tostring(path))
         end
@@ -3711,25 +2597,30 @@ windower.register_event('addon command', function(cmd, ...)
             while settings.triggers['t' .. n] and settings.triggers['t' .. n] ~= '' do n = n + 1 end
             settings.triggers['t' .. n] = table.concat(args, ' ')
             log('trigger t' .. n .. ' added')
-            store.save(settings) send_profile()
+            store.save(settings) profiles.send_profile()
         elseif sub == 'del' then
             -- the app's x on a reaction: //vg trigger del t3
             local key = args[1] or ''
             if key:match('^t%d+$') and settings.triggers[key] then
                 settings.triggers[key] = ''
                 log('trigger ' .. key .. ' removed')
-                store.save(settings) send_profile()
+                store.save(settings) profiles.send_profile()
             end
         elseif sub == 'clear' then
             settings.triggers = { t1 = '' }
             log('triggers cleared')
-            store.save(settings) send_profile()
+            store.save(settings) profiles.send_profile()
         else
             for k, v in pairs(settings.triggers) do
                 -- (a removed reaction comes back from settings.xml as an empty table - see vg_trials' decode)
                 if type(v) == 'string' and v ~= '' then windower.add_to_chat(207, ('  %s: %s'):format(k, v)) end
             end
         end
+    elseif cmd == 'loadothers' then
+        -- Phase 2 item 2.10 (first-run wizard in Vanguard Control): load Vanguard in the other game windows with a
+        -- normal Windower command (the Send addon), not a packet. @others, not @all: this window already runs it.
+        windower.send_command('send @others lua load vanguard')
+        log('Asked the other game windows to load Vanguard (needs the Send addon there). Nothing? Type //lua load vanguard in each.')
     elseif cmd == 'all' then
         windower.send_ipc_message('vg_all ' .. rest)
         windower.send_command('vg ' .. rest)
@@ -3742,11 +2633,11 @@ windower.register_event('addon command', function(cmd, ...)
         local ok = false
         for _, x in ipairs(jobs.roles_for(player.main_job)) do if x == r then ok = true end end
         if ok then
-            local pr = { job = player.main_job, role = r, ws = state.profile and state.profile.ws or default_ws(player.main_job), toggles = {} }
-            apply_profile(pr)
-            save_profile()
+            local pr = { job = player.main_job, role = r, ws = state.profile and state.profile.ws or profiles.default_ws(player.main_job), toggles = {} }
+            profiles.apply_profile(pr)
+            profiles.save_profile()
             log('Role: ' .. (jobs.role_labels[r] or r))
-            send_profile(player)
+            profiles.send_profile(player)
         else
             log('Roles for ' .. player.main_job .. ': ' .. table.concat(jobs.roles_for(player.main_job), ', '))
         end
@@ -3759,8 +2650,8 @@ windower.register_event('addon command', function(cmd, ...)
             end
             if v == 'toggle' then state.profile.toggles[id] = not cur
             else state.profile.toggles[id] = (v == 'on' or v == 'true') end
-            save_profile()
-            send_profile()
+            profiles.save_profile()
+            profiles.send_profile()
         end
     elseif cmd == 'ws' then
         local name = table.concat(args, ' ')
@@ -3770,25 +2661,25 @@ windower.register_event('addon command', function(cmd, ...)
         settings.ws.name = name
         if state.profile then state.profile.ws = name end
         settings.modules.ws = name ~= ''
-        save_profile()
+        profiles.save_profile()
         log('Weapon skill: ' .. (name ~= '' and name or 'off'))
-        send_profile()
+        profiles.send_profile()
     elseif cmd == 'profile' then
-        send_profile()
+        profiles.send_profile()
     elseif cmd == 'menu' then
         local msg = menu.command(settings, args, windower.ffxi.get_player())
         if msg then
             log(msg)
-            save_profile()
-            send_profile()
+            profiles.save_profile()
+            profiles.send_profile()
         else
             log('menu: buff <who> on|off <spell> | song <slot> <song|none> | debuff on|off <spell> | '
                 .. 'indi|geo <spell|none> | geotarget bt|me|<name> | entrust <who|none> <spell> | '
                 .. 'heal|priority <who> on|off | cleanse on|off <status>')
         end
     elseif cmd == 'autosetup' or cmd == 'reset' then
-        load_profile(nil, cmd == 'reset')
-        save_profile()
+        profiles.load_profile(nil, cmd == 'reset')
+        profiles.save_profile()
     elseif cmd == 'farming' then
         -- The app's Start / Stop farming: everything farming needs in one click.
         local sub = (args[1] or ''):lower()
@@ -3851,7 +2742,7 @@ windower.register_event('addon command', function(cmd, ...)
             local me = windower.ffxi.get_mob_by_target('me')
             if me then farm.set_camp(me) settings.farm.area = 'camp' log('Camp set here') if settings.modules.farm then farm.share_camp(windower.ffxi.get_player(), true) end end
         end
-        save_profile() send_profile()   -- (the job setup carries the module switches a reload restores)
+        profiles.save_profile() profiles.send_profile()   -- (the job setup carries the module switches a reload restores)
     elseif cmd == 'trial' then
         -- the Farming tab's Magian trials: //vg trial add <kind>|<goal>|<weapon skill>|<mobs> | del <t1> | reset <t1> | assist <t1>
         local sub, rest = (args[1] or ''):lower(), table.concat(args, ' ', 2)
@@ -3861,7 +2752,7 @@ windower.register_event('addon command', function(cmd, ...)
         elseif sub == 'del' then trials.remove(rest)
         elseif sub == 'reset' then trials.reset(rest)
         elseif sub == 'assist' then trials.assist(rest) end
-        save_profile() send_profile()
+        profiles.save_profile() profiles.send_profile()
     elseif cmd == 'farmemergency' then
         -- the Farming tab's emergency menu: //vg farmemergency item <name> | ja <name> | none
         local kind, name = (args[1] or 'none'):lower(), table.concat(args, ' ', 2)
@@ -3873,7 +2764,7 @@ windower.register_event('addon command', function(cmd, ...)
         end
         settings.farm.emergency = cmdline
         log(cmdline ~= '' and ('Emergency: ' .. cmdline) or 'No emergency action')
-        save_profile() send_profile()
+        profiles.save_profile() profiles.send_profile()
     elseif cmd == 'farmwatch' then
         -- the Farming tab's drop alert: //vg farmwatch add|remove <item> | clear
         local sub, name = (args[1] or ''):lower(), table.concat(args, ' ', 2)
@@ -3884,7 +2775,7 @@ windower.register_event('addon command', function(cmd, ...)
         if sub == 'add' and farm.item_id(name) then keep[#keep + 1] = items.name(farm.item_id(name)) end
         settings.farm.watch = table.concat(keep, ',')
         log('Drop alert for: ' .. (settings.farm.watch ~= '' and settings.farm.watch or 'nothing'))
-        save_profile() send_profile()
+        profiles.save_profile() profiles.send_profile()
     elseif cmd == 'farmkey' then
         -- the Farming tab's key menu: //vg farmkey ^f9 | off
         local key = (args[1] or 'off'):lower()
@@ -3892,7 +2783,7 @@ windower.register_event('addon command', function(cmd, ...)
         settings.farm.hotkey = FARM_KEYS[key] and key or ''
         farm_key(true)
         log(settings.farm.hotkey ~= '' and ('Farming key: ' .. settings.farm.hotkey:gsub('%^', 'Ctrl+'):gsub('!', 'Alt+'):upper()) or 'No farming key')
-        save_profile() send_profile()
+        profiles.save_profile() profiles.send_profile()
     elseif cmd == 'farmitem' then
         -- the Farming tab's "Farm for": //vg farmitem <item name> | none
         local name = table.concat(args, ' ')
@@ -3901,14 +2792,14 @@ windower.register_event('addon command', function(cmd, ...)
         if settings.farm.item == '' then settings.farm.item_goal = 0
         elseif settings.farm.item_goal <= 0 then settings.farm.item_goal = 12 end
         log(settings.farm.item ~= '' and ('Farming for %d %s'):format(settings.farm.item_goal, settings.farm.item) or 'Not farming for an item')
-        store.save(settings) send_profile()
+        store.save(settings) profiles.send_profile()
     elseif cmd == 'farmpreset' then
         -- the Farming tab's presets: //vg farmpreset party | items | safe | clear
         local name = (args[1] or ''):lower()
         if farm.preset(name) then
             log('Farming preset: ' .. ({ party = 'XP / CP party', items = 'item farming', safe = 'safe and careful', clear = 'clear everything nearby' })[name])
         end
-        save_profile() send_profile()   -- (the job setup carries the module switches a reload restores)
+        profiles.save_profile() profiles.send_profile()   -- (the job setup carries the module switches a reload restores)
     elseif cmd == 'farmstrong' then
         -- the "too strong" list on the Farming tab: //vg farmstrong remove <name> | clear
         local sub, name = (args[1] or ''):lower(), table.concat(args, ' ', 2)
@@ -3918,7 +2809,7 @@ windower.register_event('addon command', function(cmd, ...)
         end
         settings.farm.strong = table.concat(keep, ',')
         log(sub == 'clear' and 'Too strong list cleared' or ('Will fight ' .. name .. ' again'))
-        store.save(settings) send_profile()
+        store.save(settings) profiles.send_profile()
     elseif cmd == 'farmspot' then
         -- the Farming tab's spots: //vg farmspot save | load <s1> | del <s1>
         local sub, key = (args[1] or ''):lower(), args[2] or ''
@@ -3926,7 +2817,7 @@ windower.register_event('addon command', function(cmd, ...)
         elseif sub == 'load' then if farm.load_spot(key) then state.farm_spot = key end
         elseif sub == 'del' then farm.delete_spot(key)
         elseif sub == 'import' then farm.import_spot(table.concat(args, ' ', 2)) end
-        store.save(settings) send_profile()
+        store.save(settings) profiles.send_profile()
     elseif cmd == 'radar' then
         -- the Farming tab is open: send the radar for a few seconds
         state.radar_until = os.clock() + 6
@@ -3936,7 +2827,7 @@ windower.register_event('addon command', function(cmd, ...)
         local ws = util.wskill(name)
         settings.ws.finish = ws and ws.en or ''
         log(settings.ws.finish ~= '' and ('Finish mobs with %s %s'):format(settings.ws.finish, settings.ws.finish_at > 0 and ('under ' .. settings.ws.finish_at .. '% HP') or 'when one hit would kill them (learned)') or 'No finishing weapon skill')
-        store.save(settings) send_profile()
+        store.save(settings) profiles.send_profile()
     elseif cmd == 'trustlist' then
         -- the Farming tab's trust picker: //vg trustlist add|remove <trust> | clear
         local sub, name = (args[1] or ''):lower(), table.concat(args, ' ', 2)
@@ -3948,7 +2839,7 @@ windower.register_event('addon command', function(cmd, ...)
         settings.trusts.list = table.concat(keep, ',')
         settings.modules.trusts = settings.trusts.list ~= '' and (settings.modules.trusts or settings.modules.farm)
         log('Trusts: ' .. (settings.trusts.list ~= '' and settings.trusts.list or 'none'))
-        store.save(settings) send_profile()
+        store.save(settings) profiles.send_profile()
     elseif cmd == 'farmpull' then
         -- How to pull, picked from a menu: //vg farmpull none | ra | ja <ability> | ma <spell>
         local kind, name = (args[1] or 'none'):lower(), table.concat(args, ' ', 2)
@@ -3957,7 +2848,15 @@ windower.register_event('addon command', function(cmd, ...)
         elseif kind == 'ma' and util.spell(name) then settings.farm.pull_cmd = ('input /ma "%s" <t>'):format(util.spell(name).en)
         else settings.farm.pull_cmd = '' end
         log('Pull with: ' .. (settings.farm.pull_cmd ~= '' and settings.farm.pull_cmd or 'walk up and attack'))
-        store.save(settings) send_profile()
+        store.save(settings) profiles.send_profile()
+    elseif cmd == 'paths' then
+        -- 1.7.5: what was learned about getting round things (vg_paths)
+        if args[1] == 'clear' then
+            paths.clear(args[2] == 'all')
+            log(args[2] == 'all' and 'Learned paths: all forgotten' or 'Learned paths: this zone forgotten')
+        else
+            log(('Learned paths: %d in this zone, %d in all (//vg paths clear | clear all)'):format(paths.count(), paths.total()))
+        end
     elseif cmd == 'route' then
         local sub = (args[1] or 'show'):lower()
         if sub == 'record' then
@@ -3970,12 +2869,13 @@ windower.register_event('addon command', function(cmd, ...)
                 parts[#parts + 1] = ('%.1f:%.1f:%.1f'):format(p.x, p.y, p.z)
             end
             settings.farm.route = table.concat(parts, ';')
-            state.route, state.wp = nil, 1
-            store.save(settings) send_profile()
+            settings.farm.route_zone = (windower.ffxi.get_info() or {}).zone or 0   -- (the route counts only in this zone)
+            state.route, state.wp, state.wp_route = nil, 1, nil
+            store.save(settings) profiles.send_profile()
             log(('Route saved with %d points'):format(#parts))
         elseif sub == 'clear' then
             settings.farm.route, state.route, state.wp = '', nil, 1
-            store.save(settings) send_profile()
+            store.save(settings) profiles.send_profile()
             log('Route cleared')
         else
             local n = #util.split(settings.farm.route, ';')

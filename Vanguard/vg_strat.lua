@@ -35,6 +35,7 @@ local strat = {}
 local S, state, h
 
 local function clock() return os.clock() end
+local RAISE_NO = 60
 
 local WHITE = { 'Penury', 'Celerity', 'Accession', 'Rapture', 'Altruism', 'Tranquility', 'Perpetuance' }
 local BLACK = { 'Parsimony', 'Alacrity', 'Manifestation', 'Ebullience', 'Focalization', 'Equanimity', 'Immanence' }
@@ -268,6 +269,22 @@ function strat.before_cast(spell, target, why)
     local set = ja_set()
     local name, emergency = strat.pick(spell, target, player, set)
     if not name then return false end
+    -- (Phase 2, 2.5: a stratagem only when its spell can follow at once - his CharB log 12-13 had "gave up waiting to
+    -- cast it after its stratagem" lines: the charge was spent and the spell never went. The spell must be castable now:
+    -- known, off recast, enough MP (Penury halves the cost), standing still, not silenced.)
+    local cost = spell.mp_cost or 0
+    if name == 'Penury' or name == 'Parsimony' then cost = math.floor(cost / 2) end
+    local rc = windower.ffxi.get_spell_recasts() or {}
+    if not util.can_cast(spell, player) or (rc[spell.recast_id] or 0) > 0 or cost > ((player.vitals or {}).mp or 0) then return false end
+    if util.has_buff(player.buffs, 6) or util.has_buff(player.buffs, 29) then return false end
+    if h.now() - (state.moved_at or -99) < 0.5 then return false end
+    -- (2.5 review: no Celerity / Penury on a raise while a monster is on me - the cast is likely interrupted - or on a
+    -- body the game just refused a raise on)
+    if RAISES[spell.en] then
+        if #require('vg_heal').attackers(player) > 0 then return false end
+        local refused = type(target) == 'string' and (state.raise_refused or {})[target:lower()]
+        if refused and clock() - refused < RAISE_NO then return false end
+    end
     local reserve = emergency and 0 or (tonumber(S.strat.reserve) or 0)
     if strat.charges(player) <= reserve then return false end
     if h.recently('ja:' .. name .. ':<me>', 4) then return false end
@@ -310,6 +327,14 @@ function strat.pending() return state.strat_queue ~= nil end
 function strat.refused()
     local q = state.strat_queue
     if q and q.sent_at then q.refused = true end
+    -- (2.5 review: "Raise III cannot be cast on CharC" in his 12-13 log - a raise refused on a body won't take it
+    -- a second later either: dropped, and no stratagem goes on a raise for that body for RAISE_NO s)
+    if q and q.sent_at and RAISES[q.spell.en] and type(q.target) == 'string' then
+        state.raise_refused = state.raise_refused or {}
+        state.raise_refused[q.target:lower()] = clock()
+        state.strat_queue = nil
+        h.log(('%s was refused on %s: not trying it again with a stratagem'):format(q.spell.en, q.target))
+    end
 end
 
 -- Returns true when this pass belongs to the queued spell (it was sent, or it is waiting for its moment).
@@ -318,9 +343,17 @@ function strat.run_queue()
     if not q then return false end
     local player = windower.ffxi.get_player()
     local t = clock()
-    if not player or t - q.at > HOLD_SECS then
+    -- (2.5 review: the hold runs from the last send plus the spell's cast time once it was sent - his 12-13 log gave up
+    -- on Arise and Reraise IV while their long casts were still running; "gave up" now means the spell never went)
+    local limit = q.at + HOLD_SECS
+    if q.sent_at then limit = math.max(limit, q.sent_at + (q.spell.cast_time or 2) + 2) end
+    if not player or t > limit then
         state.strat_queue = nil
-        if player then h.log(('%s: gave up waiting to cast it after its stratagem'):format(q.spell.en)) end
+        if player and not q.sent_at then
+            h.log(('%s: gave up waiting to cast it after its stratagem'):format(q.spell.en))
+        elseif player and strat_up(q, player) then
+            h.log(('%s went but did not use its stratagem (interrupted or refused): the next spell gets it'):format(q.spell.en))
+        end
         return false
     end
     local up = strat_up(q, player)

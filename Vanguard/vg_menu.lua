@@ -163,6 +163,10 @@ function menu.catalog(player, status_cures)
         can_curaga = any('Curaga', 'Curaga II', 'Curaga III', 'Curaga IV', 'Curaga V'),
         can_raise = any('Raise', 'Raise II', 'Raise III', 'Arise'),
         can_dispel = any('Dispel', 'Dispelga', 'Blank Gaze', 'Geist Wall'),
+        -- any elemental nuke (GEO, BLM, SCH, RDM, DRK, RUN... and BLU's): the Job tab's Magic burst switch (his ask 2026-12-16)
+        can_burst = any('Stone', 'Water', 'Aero', 'Fire', 'Blizzard', 'Thunder', 'Stone II', 'Fire II', 'Thunder II',
+            'Geohelix', 'Hydrohelix', 'Anemohelix', 'Pyrohelix', 'Cryohelix', 'Ionohelix', 'Spectral Floe', 'Anvil Lightning',
+            'Searing Tempest', 'Blinding Fulgor', 'Entomb', 'Tenebral Crush', 'Silent Storm', 'Scouring Spate'),
         sleeps = require('vg_charm').available(player),
     }
     cache.key, cache.time = key, os.clock()
@@ -299,6 +303,13 @@ function menu.extra(settings)
         rng_hover_step = settings.rng and settings.rng.hover_step == true or false,
         hud_tp = settings.hud and settings.hud.tp == true or false,
         -- 1.3.0 (CurePlease audit 2.2 / 2.6; Control 2.1.0's Job tab): the White Mage's Afflatus stance, Indi only in fights
+        bst_jug = settings.bst and settings.bst.jug or '',
+        bst_jugs = (function()           -- (only a Beastmaster gets the list of jugs it carries)
+            local p = windower.ffxi.get_player()
+            if not p or p.main_job ~= 'BST' then return nil end
+            local ok, eng = pcall(require, 'vg_actions')
+            return ok and eng.jugs and eng.jugs() or nil
+        end)(),
         whm_afflatus = (settings.whm and tostring(settings.whm.afflatus or ''):lower() == 'misery') and 'misery' or 'solace',
         geo_indi_engaged = settings.geo.indi_engaged == true,
         setups = setups,
@@ -311,7 +322,7 @@ function menu.extra(settings)
         ws_tp = settings.ws.tp, ws_mp_low = settings.ws.mp_low, ws_mp_high = settings.ws.mp_high, ws_mp_min = settings.ws.mp_min, ws_mp_max = settings.ws.mp_max, farm_ws_use = settings.farm.ws_use,
         ws_am = settings.ws.am, ws_am_ws = settings.ws.am_ws, ws_finish = settings.ws.finish, ws_finish_at = settings.ws.finish_at, ws_finish_trial_only = settings.ws.finish_trial_only, ws_finish_learned = require('vg_finish').learned_list(), ws_finish_save = settings.ws.finish_save,
         ws_finish_others = settings.ws.finish_others, ws_finish_wait = settings.ws.finish_wait,
-        farm_approach = settings.farm.approach, farm_stay = settings.farm.stay, farm_engine = settings.farm.engine, farm_ef_jobs = settings.farm.ef_jobs, farm_approach_wait = settings.farm.approach_wait, farm_rest_hp = settings.farm.rest_hp, farm_rest_hp_low = settings.farm.rest_hp_low, farm_rest_hp_high = settings.farm.rest_hp_high, farm_rest_mp = settings.farm.rest_mp, farm_rest_mp_low = settings.farm.rest_mp_low, farm_rest_mp_high = settings.farm.rest_mp_high, farm_follow = settings.farm.follow, farm_follow_dist = settings.farm.follow_dist, farm_route_n = #require('vg_util').split(settings.farm.route or '', ';'), farm_f_unclaimed = settings.farm.f_unclaimed, farm_f_party = settings.farm.f_party, farm_f_claimed = settings.farm.f_claimed, farm_detect = settings.farm.detect, farm_gcd = settings.farm.gcd, farm_engage = settings.farm.engage, melee_range = settings.assist.melee_range, follow_distance = settings.follow.distance, rest_hp_high = settings.rest.hp_high, rest_mp_high = settings.rest.mp_high, rest_on = settings.modules.rest, farm_respawn = settings.farm.respawn, farm_respawn_learned = require('vg_farm').learned_respawn(), farm_mode = settings.farm.mode, farm_area = settings.farm.area,
+        farm_approach = settings.farm.approach, farm_stay = settings.farm.stay, farm_engine = settings.farm.engine, farm_ef_jobs = settings.farm.ef_jobs, farm_avoid = settings.farm.avoid, farm_learn = settings.farm.learn, farm_approach_wait = settings.farm.approach_wait, farm_rest_hp = settings.farm.rest_hp, farm_rest_hp_low = settings.farm.rest_hp_low, farm_rest_hp_high = settings.farm.rest_hp_high, farm_rest_mp = settings.farm.rest_mp, farm_rest_mp_low = settings.farm.rest_mp_low, farm_rest_mp_high = settings.farm.rest_mp_high, farm_follow = settings.farm.follow, farm_follow_dist = settings.farm.follow_dist, farm_route_n = #require('vg_util').split(settings.farm.route or '', ';'), farm_f_unclaimed = settings.farm.f_unclaimed, farm_f_party = settings.farm.f_party, farm_f_claimed = settings.farm.f_claimed, farm_detect = settings.farm.detect, farm_gcd = settings.farm.gcd, farm_engage = settings.farm.engage, melee_range = settings.assist.melee_range, follow_distance = settings.follow.distance, rest_hp_high = settings.rest.hp_high, rest_mp_high = settings.rest.mp_high, rest_on = settings.modules.rest, farm_respawn = settings.farm.respawn, farm_respawn_learned = require('vg_farm').learned_respawn(), farm_mode = settings.farm.mode, farm_area = settings.farm.area,
         farm_camp = settings.farm.camp ~= '' and require('vg_farm').camp() ~= nil, farm_back = settings.farm.back_to_camp,
         farm_wait = settings.farm.wait_party, farm_wait_hp = settings.farm.wait_hp, farm_wait_mp = settings.farm.wait_mp,
         farm_wait_near = settings.farm.wait_near, farm_packs = settings.farm.packs, farm_pack_range = settings.farm.pack_range,

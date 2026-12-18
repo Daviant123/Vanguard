@@ -160,7 +160,8 @@ func (h *hub) reportURL(c *crashReport) string {
 	var b strings.Builder
 	title := "[crash] Vanguard Control"
 	if c != nil {
-		title = fmt.Sprintf("[crash] %s: %s", c.Where, firstLine(c.Error))
+		title = fmt.Sprintf("[crash] %s: %s: %s", crashedVersion(c), c.Where, firstLine(c.Error))
+		fmt.Fprintf(&b, "**Crashed version:** %s\n", crashedVersion(c))
 		fmt.Fprintf(&b, "**What broke:** %s (%s)\n**Error:** %s\n**Seen:** %d time(s), last %s\n", c.Where, c.Source, c.Error, c.Count, c.Time)
 		if c.Job != "" {
 			fmt.Fprintf(&b, "**Job:** %s\n", c.Job)
@@ -190,6 +191,20 @@ func (h *hub) reportURL(c *crashReport) string {
 		body = body[:len(body)*4/5] + "\n...(shortened)"
 	}
 	return issuesURL + "?title=" + url.QueryEscape(title) + "&body=" + url.QueryEscape(body)
+}
+
+// crashedVersion names what crashed and its version, e.g. "Vanguard 1.7.7" (the addon's _addon.version that
+// vg_crash.lua sends) or "Control 2.4.9" (the app itself), so a report says which version to look at.
+func crashedVersion(c *crashReport) string {
+	name := "Vanguard"
+	if c.Source == "app" {
+		name = "Control"
+	}
+	v := c.Version
+	if v == "" {
+		v = "?"
+	}
+	return name + " " + v
 }
 
 func firstLine(s string) string {

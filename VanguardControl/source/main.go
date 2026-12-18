@@ -4,6 +4,7 @@
 // - Serves the control panel UI on http://127.0.0.1:47001 and opens it in an
 //   Edge app window (falls back to the default browser).
 // - Nothing leaves the PC.
+// - Only the panel's own page can use that API: Host/Origin checks and a per-launch token (security.go).
 package main
 
 import (
@@ -376,7 +377,7 @@ func main() {
 
 	web, _ := fs.Sub(webFS, "web")
 	mux := http.NewServeMux()
-	mux.Handle("/", http.FileServer(http.FS(web)))
+	mux.Handle("/", pageHandler(web)) // index.html carries this launch's token (security.go)
 	mux.HandleFunc("/api/state", h.handleState)
 	mux.HandleFunc("/api/send", h.handleSend)
 	mux.HandleFunc("/api/leader", h.handleLeader)
@@ -417,5 +418,5 @@ func main() {
 	if !restarted {
 		go openWindow()
 	}
-	http.Serve(ln, h.guardHTTP(mux))
+	http.Serve(ln, h.guardHTTP(guardPanel(mux))) // only the panel's own page may use the API (security.go)
 }

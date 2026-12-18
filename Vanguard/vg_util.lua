@@ -105,6 +105,42 @@ function util.trim(s)
 end
 
 -- Split "a, b ,c" -> {'a','b','c'} (empty pieces dropped)
+-- The farming route's points ({x, y, z}), or {} when the route belongs to another zone (2026-12-15: CharB's route was
+-- recorded in Palborough Mines; in King Ranperre's Tomb no mob was near it, so she never pulled). A route saved with
+-- its zone (farm.route_zone) counts only there; an older route without one is ignored when this character is more
+-- than 150 yalms from every point of it. Says so once per zone (say: a log function).
+local route_told = {}
+function util.route_points(S, say)
+    local pts = {}
+    for _, p in ipairs(util.split(S.farm.route or '', ';')) do
+        local x, y, z = p:match('^(%-?[%d%.]+):(%-?[%d%.]+):(%-?[%d%.]+)$')
+        if x then pts[#pts + 1] = { x = tonumber(x), y = tonumber(y), z = tonumber(z) } end
+    end
+    if #pts == 0 then return pts end
+    local info = windower.ffxi.get_info() or {}
+    local here, rz = info.zone, tonumber(S.farm.route_zone) or 0
+    local other = false
+    if rz > 0 then
+        other = here ~= nil and here ~= rz
+    else
+        local me = windower.ffxi.get_mob_by_target('me')
+        if me and me.x then
+            other = true
+            for _, w in ipairs(pts) do
+                if (w.x - me.x) ^ 2 + (w.y - me.y) ^ 2 < 150 * 150 then other = false break end
+            end
+        end
+    end
+    if other then
+        if say and here and not route_told[here] then
+            route_told[here] = true
+            say('The farming route was saved in another zone: farming here without it (around camp / where I stand)')
+        end
+        return {}
+    end
+    return pts
+end
+
 function util.split(s, sep)
     local out = {}
     if not s or s == '' then return out end

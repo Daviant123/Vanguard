@@ -14,6 +14,11 @@ Counted from the game's own messages (Windower 'action message' event), nothing 
            counts, whatever message the game sent. The message ids seen for those mobs are kept (stats.get().msgs)
            so the real kill message can be read from the app.
   Deaths   this character goes from alive to KO'd
+  Combat   (Phase 2 item 2.8, //vg report) skillchains made / tried by the party, magic bursts (cast by Vanguard,
+           landed "Magic Burst!", most in one skillchain), dispels landed / tried, and how many of our spells on
+           mobs were resisted. Read from the game's action event (stats.on_action), nothing is sent.
+           A "try" is a party weapon skill landing on a mob within 10 s of another one there (one that could close a
+           skillchain); "made" is the game's skillchain effect.
 //vg stats reset (the app's Reset button) starts a new session.
 ]]
 
@@ -27,6 +32,17 @@ local seen_kill = {}       -- mob id -> time counted
 local watch = {}           -- mob id -> { hpp, name } for mobs our party is fighting (kills seen directly)
 local msgs_seen = {}       -- message ids that named a watched mob (newest last), for diagnosing
 local was_dead = false
+
+-- Combat report (2.8): counters, and our cast-time samples (Fast Cast learned from the game's own timing)
+local function clock() return os.clock() end
+local function new_combat()
+    return { chains_made = 0, chains_tried = 0, burst_cast = 0, burst_landed = 0, burst_most = 0,
+             dispel_tried = 0, dispel_landed = 0, resists = 0 }
+end
+local c = new_combat()
+local last_ws = {}         -- mob id -> clock() of the party's last weapon skill landing on it
+local cast_start = nil     -- { id = spell id, at = clock() } our cast that began
+local fc_samples = {}      -- 1 - (real cast time / base cast time), newest last
 
 -- After-cast gaps (CurePlease audit 1.4, measuring only): seconds from our cast finishing to the game accepting our
 -- next action (the next cast beginning, ability, weapon skill or item), when that came within 10 s. Kept for the
@@ -51,7 +67,52 @@ function stats.reset()
     s = { since = now(), exp = 0, lp = 0, cp = 0, kills = 0, deaths = 0 }
     seen_kill = {}
     gap = { n = 0, sum = 0, min = nil, max = nil, last = nil }
+    c, last_ws = new_combat(), {}
 end
+
+-- Combat report counters (2.8). stats.count('dispel_tried') / stats.count('burst_cast', 1) ...
+function stats.count(key, n)
+    if c[key] == nil then return end
+    c[key] = c[key] + (tonumber(n) or 1)
+end
+-- the most bursts made inside one skillchain's window
+function stats.most_bursts(n)
+    n = tonumber(n) or 0
+    if n > c.burst_most then c.burst_most = n end
+end
+function stats.combat()
+    local out = {}
+    for k, v in pairs(c) do out[k] = v end
+    return out
+end
+
+local function pct(a, b) return b > 0 and math.floor(a * 100 / b + 0.5) or 0 end
+-- the //vg report lines (also under //vg stats)
+function stats.report_lines()
+    local fc = stats.fast_cast()
+    return {
+        ('Skillchains: %d made of %d tried (%d%%)'):format(c.chains_made, c.chains_tried, pct(c.chains_made, c.chains_tried)),
+        ('Magic bursts: %d cast, %d landed as a burst, most in one skillchain: %d%s'):format(c.burst_cast, c.burst_landed,
+            c.burst_most, fc and (', Fast Cast seen %d%%'):format(math.floor(fc * 100 + 0.5)) or ''),
+        ('Dispels: %d landed of %d tried (%d%%)'):format(c.dispel_landed, c.dispel_tried, pct(c.dispel_landed, c.dispel_tried)),
+        ('Our spells on mobs resisted: %d'):format(c.resists),
+    }
+end
+
+-- Fast Cast as seen from our own casts (0 to 0.8; nil before 3 casts were timed): base cast time vs. the time from
+-- "casting begins" to the spell going off. Only spells of 2 s or more count (short ones are too noisy).
+function stats.fast_cast()
+    if #fc_samples < 3 then return nil end
+    local sum = 0
+    for _, v in ipairs(fc_samples) do sum = sum + v end
+    return math.max(0, math.min(0.8, sum / #fc_samples))
+end
+
+local BURST_MSGS = { [252] = true, [265] = true, [268] = true, [269] = true, [271] = true, [272] = true, [274] = true,
+                     [275] = true, [379] = true, [650] = true, [747] = true, [748] = true, [749] = true, [750] = true,
+                     [751] = true, [752] = true, [753] = true, [754] = true, [755] = true, [803] = true, [804] = true }
+local RESIST_MSGS = { [85] = true, [284] = true, [653] = true, [654] = true, [655] = true, [656] = true }
+
 
 -- one kill per mob, whichever way it was seen
 local function count_kill(id, mob)
@@ -65,7 +126,8 @@ end
 
 function stats.get()
     return { since = s.since, secs = math.max(1, now() - s.since), exp = s.exp, lp = s.lp, cp = s.cp,
-             kills = s.kills, deaths = s.deaths, msgs = #msgs_seen > 0 and table.concat(msgs_seen, ',') or nil }
+             kills = s.kills, deaths = s.deaths, msgs = #msgs_seen > 0 and table.concat(msgs_seen, ',') or nil,
+             combat = stats.combat() }
 end
 
 local KILL = { [6] = true, [20] = true, [97] = true, [113] = true, [406] = true, [605] = true, [646] = true }
@@ -111,6 +173,51 @@ function stats.on_message(actor_id, target_id, message_id, p1, p2)
     if target_id and watch[target_id] and message_id then
         msgs_seen[#msgs_seen + 1] = tostring(message_id)
         while #msgs_seen > 12 do table.remove(msgs_seen, 1) end
+    end
+end
+
+-- Every action (Windower 'action' event): the combat report's counts and the Fast Cast samples.
+function stats.on_action(act, player, res)
+    if type(act) ~= 'table' or not player then return end
+    local first = act.targets and act.targets[1]
+    local fa = first and first.actions and first.actions[1]
+    local util = require('vg_util')
+    local ids = party_ids()
+    ids[player.id] = true
+    -- skillchains: the game's skillchain effect on a weapon skill (or a spell: Immanence) of the party
+    if fa and ids[act.actor_id] and (act.category == 3 or act.category == 4) then
+        local made = fa.has_add_effect and util.skillchain_by_msg[fa.add_effect_message]
+        if act.category == 3 and require('vg_wschain').landed(act) then
+            local t = clock()
+            if made or (last_ws[first.id] and t - last_ws[first.id] <= 10) then c.chains_tried = c.chains_tried + 1 end
+            last_ws[first.id] = t
+            if made then c.chains_made = c.chains_made + 1 end
+        elseif act.category == 4 and made then
+            c.chains_made, c.chains_tried = c.chains_made + 1, c.chains_tried + 1
+        end
+    end
+    if act.actor_id ~= player.id then return end
+    if act.category == 8 and act.param == 24931 and fa then cast_start = { id = fa.param, at = clock() } end
+    if act.category == 8 and act.param == 28787 then cast_start = nil end
+    if act.category == 4 then
+        local sp = res and res.spells[act.param]
+        if cast_start and cast_start.id == act.param and sp and (sp.cast_time or 0) >= 2 then
+            local took = clock() - cast_start.at
+            if took > 0 then
+                fc_samples[#fc_samples + 1] = math.max(0, 1 - took / sp.cast_time)
+                while #fc_samples > 10 do table.remove(fc_samples, 1) end
+            end
+        end
+        cast_start = nil
+        local burst, resisted = false, false
+        for _, t in ipairs(act.targets or {}) do
+            local a1 = t.actions and t.actions[1]
+            local msg = a1 and tonumber(a1.message)
+            if msg and BURST_MSGS[msg] then burst = true end
+            if msg and RESIST_MSGS[msg] then resisted = true end
+        end
+        if burst then c.burst_landed = c.burst_landed + 1 end
+        if resisted then c.resists = c.resists + 1 end
     end
 end
 
