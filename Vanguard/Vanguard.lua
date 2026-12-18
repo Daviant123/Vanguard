@@ -471,7 +471,7 @@ local state = {
     profile_sent = 0,
     unseen = {},          -- [lower name] = {name, untl}: "can't see" members (3.1, see cant_see)
     pc_target = {},       -- [player id] = {index, at}: whom another player targets (0x00D; geo.enemy_of, 1.4.0)
-    na_hold = {},         -- ['Poisona>daviant'] = until: that -na had "no effect" (1.4.0, see do_status)
+    na_hold = {},         -- ['Poisona>CharA'] = until: that -na had "no effect" (1.4.0, see do_status)
     why_hist = {},        -- the last ten "waiting: ..." reasons (waiting(), //vg why)
 }
 
@@ -1286,7 +1286,7 @@ local function tick()
         if settings.farm.ef_jobs ~= false and (player.status == 0 or player.status == 1) and can_act(player)
             and (strat.run_queue() or heal.do_urgent_items(player) or charm.tick(player) or heal.do_raise(player) or heal.do_heal(player) or heal.do_status(player) or heal.do_items(player)) then return end
         -- (1.6.0: the job's own turn always follows - it is how the character fights now; farm.ef_jobs is no more)
-        -- 1.7.3 (his report 2026-12-11, "verin was just running into boxes"): the stuck watch runs before EasyFarm's
+        -- 1.7.3 (his report 2026-12-11, "CharB was just running into boxes"): the stuck watch runs before EasyFarm's
         -- pass too - it returned before gate(), so EasyFarm walks never got the go-around detour
         if easyfarm.active() then safety.watch(player) end
         if easyfarm.tick(player) then return end

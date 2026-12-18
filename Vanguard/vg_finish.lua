@@ -34,7 +34,7 @@ local store_learned          -- (below)
 local function auto() return (tonumber(S.ws.finish_at) or 25) <= 0 end
 
 -- Stop attacking to save TP only when TP is nearly there: TP comes from hitting (or from being hit), so stopping at
--- 260 TP left his PLD standing next to the mob doing nothing for 30 s, again and again (his report 2026-10-21: "daviant
+-- 260 TP left his PLD standing next to the mob doing nothing for 30 s, again and again (his report 2026-10-21: "CharA
 -- is doing nothing"). Under this it keeps attacking; the weapon skill goes off if TP gets there in time.
 local HOLD_TP = 700
 

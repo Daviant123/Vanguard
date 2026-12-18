@@ -1,5 +1,5 @@
 --[[
-Vanguard: zone exits (1.7.7, his report 2026-12-12: "verin walked into another zone" - farming in Palborough Mines, a
+Vanguard: zone exits (1.7.7, his report 2026-12-12: "CharB walked into another zone" - farming in Palborough Mines, a
 stuck detour ran her through the Waughroon Shrine exit and the run ended there).
 
   knowing    exits known in advance (vg_zonedata, about 80 zones) plus every exit a character has run through: the

@@ -40,7 +40,7 @@ local function now() return os.clock() end
 local function dist2(a, b) local dx, dy = a.x - b.x, a.y - b.y return math.sqrt(dx * dx + dy * dy) end
 local function list(s) return util.split(s or '', ',') end
 -- the farming mode in use: like EasyFarm, mobs on Mobs to Kill are always pulled - "Only what attacks us" applies only
--- while that list is empty (his report 2026-10-21: "daviant is not engaging or attack anything" - Eschan Sorcerer was
+-- while that list is empty (his report 2026-10-21: "CharA is not engaging or attack anything" - Eschan Sorcerer was
 -- on Mobs to Kill but the mode was still "Only what attacks us" from before)
 local function fmode()
     if S.farm.mode == 'aggro' and #list(S.farm.targets) > 0 then return 'list' end
