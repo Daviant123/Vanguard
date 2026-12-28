@@ -1,6 +1,6 @@
 _addon.name = 'Vanguard'
 _addon.author = 'Daviant'
-_addon.version = '1.11.0'
+_addon.version = '1.12.0'
 _addon.commands = {'vanguard', 'vg'}
 
 --[[
@@ -32,6 +32,7 @@ local util = require('vg_util')
 local triggers = require('vg_triggers')
 local bridge = require('vg_bridge')
 local vlog = require('vg_log')       -- data/logs/<Name>_<date>.log: every [Vanguard] line and waiting reason, with the time (1.11.0)
+local danger = require('vg_danger')   -- gaze: turn away, step out of areas, stun deadly moves (1.12.0)
 local jobs = require('vg_jobs')
 local engine = require('vg_actions')
 local menu = require('vg_menu')
@@ -279,6 +280,7 @@ local defaults = {
             -- back. He allowed this one packet change (the cast's own offset, CLAUDE.md).
             shift = 0, shift_to = 'mob' },
     mirror = { on = false },              -- menu mirroring (vg_mirror, 1.5.0): //vg mirror on|off
+    danger = { on = true, gaze = true, dodge = true, stun = true, leader = false },   -- danger awareness (vg_danger, 1.12.0)
     -- widescan NMs (vg_scan, 1.5.0): watch '' = the Sortie bosses; say = also in chat (off since 1.5.3: SortiePlus's
     -- own widescan tracking made it spam)
     scan = { watch = '', say = false },
@@ -832,6 +834,7 @@ local function do_movement(player)
     if not me then return end
     if support.hover_tick() then return end          -- a Ranger's Hover Shot side step (vg_support): it owns the walk
     if mirror.walking() then return end              -- menu mirroring is walking us to an NPC (vg_mirror): it owns the walk
+    if danger.move_tick(me) then return end          -- a gaze: back turned; an area move: stepping out (vg_danger, 1.12.0)
     -- bringing a mob back to camp comes first (abilities wait until it's there)
     state.farm_bringing = nil
     if player.status == 1 and settings.modules.farm and settings.farm.pull_back and not state.hold then
@@ -1110,6 +1113,9 @@ bard.init(settings, state, {
     end,
 })
 mirror.init(settings, state, { log = log, save = function() store.save(settings) end })
+danger.init(settings, state, { log = log, run_toward = function(...) return run_toward(...) end, stop_running = stop_running,
+    casting = casting, silenced = silenced, amnesia = amnesia,
+    is_leader = function(player) return settings.leader == '' or settings.leader:lower() == player.name:lower() end })
 scan.init(settings, state, { log = log, recently = recently, mark = mark, save = function() store.save(settings) end })
 sortiemap.init(settings, state, { log = log, recently = recently, mark = mark, save = function() store.save(settings) end })
 strat.init(settings, state, {
@@ -1321,6 +1327,7 @@ local function tick()
         support.roll_walk_tick(player)
     end
     if gate(player) then return end
+    if danger.act(player) then return end                           -- (a deadly move readied: Stun it, 1.12.0)
     if alts.mount_sync(player) then return end
     -- Retreat: stop fighting first (the movement step then brings us back).
     if state.retreat and player.status == 1 and not recently('attackoff', 3) then
@@ -1475,7 +1482,17 @@ end)
 
 windower.register_event('incoming chunk', function(id, data)
     mirror.incoming(id, data)          -- (menu mirroring: our own menu / shop opened - read only)
-    if id == 0x032 or id == 0x034 then state.menu_at = now() end   -- (an NPC menu opened: a zone change soon after is a warp, 1.11.0)
+    if id == 0x032 or id == 0x034 then state.menu_at = now() end
+    if id == 0x068 and #data >= 0x10 then                           -- (my pet's HP / MP %: the automaton MP trick, 1.11.1)
+        local me = windower.ffxi.get_player()
+        local owner = data:byte(9) + data:byte(10) * 256 + data:byte(11) * 65536 + data:byte(12) * 16777216
+        if me and owner == me.id then
+            local idx, mpp = data:byte(13) + data:byte(14) * 256, data:byte(16)
+            local pm = state.pet_mp
+            local mx = (pm and pm.index == idx) and math.max(pm.max or 0, mpp) or mpp
+            state.pet_mp = { index = idx, hpp = data:byte(15), mpp = mpp, max = mx, at = now() }
+        end
+    end   -- (an NPC menu opened: a zone change soon after is a warp, 1.11.0)
     scan.incoming(id, data)            -- (widescan list / track - read only)
     -- 0x02D "kill message": "<player> defeats <mob>", "<player> gains N experience / capacity points" (with the chain
     -- number). These never come through the 'action message' event, so kills / XP / CP / chains read 0 in his real game
@@ -1905,6 +1922,14 @@ windower.register_event('action', function(act)
         if act.category == 7 and first_action then
             local ab = res.monster_abilities[first_action.param] or res.weapon_skills[first_action.param]
             if ab then triggers.note_mob('readies', ab.en, actor.name) end
+            -- danger awareness (1.12.0): 24931 readies, 28787 interrupted (a Stun landed)
+            if act.param == 28787 then danger.on_done(act.actor_id)
+            elseif res.monster_abilities[first_action.param] then
+                danger.on_readies(actor, first_action.param, first.id, player, res.monster_abilities[first_action.param].en)
+                wake()
+            end
+        elseif act.category == 11 then
+            danger.on_done(act.actor_id)                     -- (the move went off: turn back, stop stepping out)
         elseif act.category == 8 and act.param == 24931 and first_action then
             local sp = res.spells[first_action.param]
             if sp then triggers.note_mob('casts', sp.en, actor.name) end
@@ -2001,6 +2026,8 @@ windower.register_event('ipc message', function(msg)
     if lfrom then travel.on_lstate(player, lfrom, lflags) return end
     local pfrom, px, py, pz, pzone = msg:match('^vg_pos (%S+) (%-?[%d.]+) (%-?[%d.]+) (%-?[%d.]+) (%d+)$')
     if pfrom then party.on_pos(player, pfrom, tonumber(px), tonumber(py), tonumber(pz), tonumber(pzone)) return end
+    local sfrom2, smob = msg:match('^vg_stun (%S+) (%d+)$')
+    if sfrom2 then danger.on_stun(player, sfrom2, smob) return end
     local wfrom, wzone = msg:match('^vg_warped (%S+) (%d+)$')
     if wfrom then party.on_warped(player, wfrom, tonumber(wzone)) return end
     local sname, sleader, sjob, shp, smp, stp, sdist, sdo = msg:match('^vg_status (%S+) (%S+) (%S+) (%-?%d+) (%-?%d+) (%-?%d+) (%-?%d+) (%S+)$')

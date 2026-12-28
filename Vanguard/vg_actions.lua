@@ -355,7 +355,7 @@ function engine.available(action, player, ja_set)
         return player.main_job == 'BST' and (ja_set[251] or ja_set[72]) == true
     elseif action.kind == 'rage' or action.kind == 'ward' then   -- (a Summoner)
         return player.main_job == 'SMN'
-    elseif action.kind == 'maneuvers' then             -- (a Puppetmaster)
+    elseif action.kind == 'maneuvers' or action.kind == 'pup_mp' then   -- (a Puppetmaster)
         return player.main_job == 'PUP'
     end
     return false
@@ -407,7 +407,7 @@ function engine.effective(a, profile)
     return setmetatable(t, { __index = a })
 end
 
-local LIMITS = { 'party_below', 'hpp_below', 'mpp_below', 'mpp_above', 'tp_min', 'tp_max', 'pet_hpp_below' }
+local LIMITS = { 'party_below', 'hpp_below', 'mpp_below', 'mpp_above', 'tp_min', 'tp_max', 'pet_hpp_below', 'pet_mpp_below' }
 
 -- All actions this character can use, with their on/off state and editable thresholds.
 function engine.list(profile, player)
@@ -684,6 +684,36 @@ local function try(a, ctx, ja_set)
         if not ja or not util.ability_ready(ja) then return false end
         done = ctx.use_ja(ja, '<me>')
         if done then ctx.log(el .. ' Maneuver (picked set: ' .. table.concat(engine.maneuver_picks(ctx.settings), ', ') .. ')') end
+    elseif a.kind == 'pup_mp' then
+        -- (1.11.1, his ask 2026-12-28: "something that checks the MP of pup pets, there is a trick to dismiss the pet and
+        -- resummon it to regain the full mp"). BG Wiki (Deactivate / Activate): "If Deactivate is used when your automaton
+        -- is at full HP, the reuse timer on Activate will be set to 0:00" - so: automaton MP low + its HP full (or
+        -- Activate ready anyway) -> Deactivate, then Activate at once: a fresh automaton with full MP. Never with HP
+        -- short of full and Activate on its 20-minute timer (no puppet for 20 minutes). The automaton's MP comes from
+        -- the game's pet status packet (0x068, read only: state.pet_mp); a melee automaton with no MP (always 0) is left alone.
+        local st = ctx.state
+        local pet = windower.ffxi.get_mob_by_target('pet')
+        local act = util.ability('Activate')
+        if not pet then
+            if not (st.pup_reactivate and now() < st.pup_reactivate) then return false end
+            if not (act and util.ability_ready(act)) or not engine.pets_allowed() then return false end
+            done = ctx.use_ja(act, '<me>')
+            if done then st.pup_reactivate = nil ctx.log('Activate: the automaton is back with full MP') end
+        else
+            local pm = st.pet_mp
+            local below = tonumber(a.pet_mpp_below) or 25
+            if not pm or now() - pm.at > 10 or pm.index ~= pet.index or (pm.max or 0) <= 0 or pm.mpp >= below then return false end
+            local deact = util.ability('Deactivate')
+            if not (deact and util.ability_ready(deact)) then return false end
+            local full = (pet.hpp or 0) >= 100
+            if not full and not (act and util.ability_ready(act)) then return false end
+            done = ctx.use_ja(deact, '<me>')
+            if done then
+                st.pup_reactivate = now() + 15
+                ctx.log(('Automaton MP %d%%: Deactivate %s, then Activate for full MP'):format(pm.mpp,
+                    full and "at full HP (Activate's timer resets)" or '(Activate is ready)'))
+            end
+        end
     elseif a.kind == 'ra' then
         local pre = prep(a, ctx, ja_set) if pre then return pre == 'sent' end
         windower.send_command('input /ra <t>')

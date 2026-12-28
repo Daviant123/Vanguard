@@ -10,6 +10,8 @@ vg_combat.lua
 vg_crash.lua
 vg_cure.lua
 vg_dancer.lua
+vg_danger.lua
+vg_dangerdata.lua
 vg_decide.lua
 vg_easyfarm.lua
 vg_farm.lua

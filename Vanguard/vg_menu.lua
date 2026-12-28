@@ -233,7 +233,10 @@ function menu.config(settings)
                   mirror_on = (settings.mirror or {}).on == true, geo_shift = tonumber(settings.geo.shift) or 0,
                   geo_shift_to = settings.geo.shift_to == 'leader' and 'leader' or 'mob',
                   scan_watch = type((settings.scan or {}).watch) == 'string' and settings.scan.watch or '',
-                  sortie_map = (settings.sortie_map or {}).on ~= false },     -- the Sortie overlay (1.5.1)
+                  sortie_map = (settings.sortie_map or {}).on ~= false,      -- the Sortie overlay (1.5.1)
+                  -- 1.12.0 (Control 2.9.0): danger awareness switches
+                  danger_on = (settings.danger or {}).on ~= false, danger_gaze = (settings.danger or {}).gaze ~= false,
+                  danger_dodge = (settings.danger or {}).dodge ~= false, danger_stun = (settings.danger or {}).stun ~= false },
         rest = settings.rest, mana = text_entries(settings.mana, { 'devotion_to' }), cleanse = settings.cleanse,
         cleanse_skip = util.split(settings.cleanse.skip, ','),
         songs_when = settings.songs.when,

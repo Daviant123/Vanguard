@@ -441,6 +441,7 @@ jobs.PUP = {
         A('repair', 'Repair when automaton is low (needs oil)', 'Pet', 'ja', 'Repair', {pet = 'present', pet_hpp_below = 50, cooldown = 90}),
         -- pet safety (1.11.0, his "complete all" 2026-12-28): a pet near death is saved, then fights again (or a new one is called)
         A('retrieve_low', 'Retrieve: pull the automaton back when it is nearly dead', 'Pet', 'ja', 'Retrieve', {pet = 'present', pet_hpp_below = 20, when = 'combat', cooldown = 30, on = {pet = true}}),
+        A('pup_mp', 'Automaton out of MP: Deactivate at full HP, Activate again (full MP)', 'Pet', 'pup_mp', 'Deactivate', {pet_mpp_below = 25, when = 'always', cooldown = 5, on = {pet = true}}),
         A('cooldown', 'Cooldown (when overloaded)', 'Pet', 'ja', 'Cooldown', {pet = 'present', need_buff = 'Overload', cooldown = 30}),
     },
 }

@@ -591,7 +591,7 @@ function jobTabBase(c, p) {
 
 // Each ability's thresholds: edit them like CurePlease; the job's recommended value is in the tooltip.
 const LIMIT_LABEL = {party_below: "party HP <", hpp_below: "my HP <", mpp_below: "MP <", mpp_above: "MP >",
-  tp_min: "TP \u2265", tp_max: "TP <", pet_hpp_below: "luopan HP <", cooldown: "every", when: ""};
+  tp_min: "TP \u2265", tp_max: "TP <", pet_hpp_below: "pet HP <", pet_mpp_below: "pet MP <", cooldown: "every", when: ""};
 const WHEN_OPTS = [["always", "always"], ["combat", "party fighting"], ["engaged", "I'm fighting"], ["idle", "out of combat"]];
 function limits(a) {
   return arr(a.limits).map(l => {
@@ -1070,6 +1070,7 @@ function teamTab(c, p) {
     ${foeBox()}
     ${boardBox()}
     ${scanBox()}
+    ${dangerBox(p)}
     ${mirrorBox(p)}
     ${macroBox(p)}
     <div class="box" id="planbox"></div>
@@ -1336,6 +1337,21 @@ function mirrorBox(p) {
     ${chk("Copy NPC menus, trades and shop buys to the other characters (everyone)", !!r.mirror_on, "__all mirror on", "__all mirror off",
       "Talk to an NPC, pick menu options, trade or buy on one character and every character with this on does the same with the same NPC, if they stand within 6' of it and are idle. A different menu on one of them stops it there. Uses packets for this only (you allowed it). Default: off.")}
   </div></div>`;
+}
+// Danger awareness (2.9.0, addon 1.12.0): switches for everyone (config.react.danger_*)
+function dangerBox(p) {
+  const r = (p.config || {}).react;
+  if (!r || r.danger_on == null) return "";
+  return `<div class="box"><h3>Danger awareness</h3><div class="checks">
+    ${chk("React to dangerous monster moves (everyone)", !!r.danger_on, "__all set danger.on true", "__all set danger.on false",
+      "When a monster readies a dangerous TP move, every character reacts by itself. Default: on.")}
+    ${r.danger_on ? chk("Gaze moves: turn your back until it's over", !!r.danger_gaze, "__all set danger.gaze true", "__all set danger.gaze false",
+      "Petro Eyes, Chaotic Eye, Mortal Ray and other gazes only hit who faces the monster.") : ""}
+    ${r.danger_on ? chk("Area moves: step out (healers / mages / support; cones: everyone but the tank)", !!r.danger_dodge, "__all set danger.dodge true", "__all set danger.dodge false",
+      "Only when there is time to get out before it goes off. Melee step behind the monster for a cone in front.") : ""}
+    ${r.danger_on ? chk("Stun moves that petrify, charm, terrify, sleep or kill", !!r.danger_stun, "__all set danger.stun true", "__all set danger.stun false",
+      "Whoever can (Stun, Head Butt, Violent Flourish, Shield Bash, Weapon Bash); only one character stuns each move.") : ""}
+  </div><div class="hint">Which moves are dangerous comes from the game's own data for every monster move (area, range, gaze, ailment).</div></div>`;
 }
 function boardBox() {
   const names = Object.keys(chars).sort().filter(n => chars[n].online);
