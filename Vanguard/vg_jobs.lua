@@ -258,6 +258,9 @@ jobs.BST = {
         A('fight', 'Fight (send pet in)', 'Pet', 'ja', 'Fight', {target = '<t>', pet = 'present', once = true, on = {pet = true}}),
         A('killer_instinct', 'Killer Instinct', 'Buffs', 'ja', 'Killer Instinct', {pet = 'present'}),
         A('spur', 'Spur', 'Pet', 'ja', 'Spur', {pet = 'present', cooldown = 180}),
+        -- pet safety (1.11.0, his "complete all" 2026-12-28): a pet near death is saved, then fights again (or a new one is called)
+        A('reward', 'Reward when the pet is low (Pet Food in the ammo slot)', 'Pet', 'ja', 'Reward', {pet = 'present', pet_hpp_below = 45, when = 'combat', cooldown = 90, on = {pet = true}}),
+        A('heel_low', 'Heel: pull the pet back when it is nearly dead', 'Pet', 'ja', 'Heel', {pet = 'present', pet_hpp_below = 20, when = 'combat', cooldown = 30, on = {pet = true}}),
         -- Ready moves by number, as the game lists them for the pet that's out (a player's ask 2026-12-17: "pet move
         -- 1234", the pet only has 2-4 moves). Used while the pet fights, when enough Ready charges are up (vg_actions).
         A('pet_move_1', 'Pet move 1', 'Pet', 'ready', 1, {pet = 'present', cooldown = 3, on = {pet = true}}),
@@ -338,7 +341,7 @@ jobs.DRG = {
         A('spirit_jump', 'Spirit Jump', 'Offense', 'ja', 'Spirit Jump', {target = '<t>', tp_max = 1000, on = {melee = true}}),
         A('soul_jump', 'Soul Jump', 'Offense', 'ja', 'Soul Jump', {target = '<t>', tp_max = 1000, on = {melee = true}}),
         A('angon', 'Angon (new mob)', 'Debuffs', 'ja', 'Angon', {target = '<t>', once = true}),
-        A('spirit_link', 'Spirit Link when the wyvern is low', 'Recovery', 'ja', 'Spirit Link', {pet_hpp_below = 50, hpp_above = 50, pet = 'present'}),   -- (it spends MY HP to heal the wyvern)
+        A('spirit_link', 'Spirit Link when the wyvern is low', 'Recovery', 'ja', 'Spirit Link', {pet_hpp_below = 50, hpp_above = 50, pet = 'present', on = true}),   -- (on: pet safety 1.11.0) (it spends MY HP to heal the wyvern)
     },
 }
 
@@ -352,6 +355,8 @@ jobs.SMN = {
         A('hastega2', 'Hastega II (Garuda)', 'Support', 'ja', 'Hastega II', {buff = 'Haste', pet = 'present', avatar = 'Garuda', when = 'combat', on = {support = true}}),
         A('crystal_blessing', 'Crystal Blessing (Shiva)', 'Support', 'ja', 'Crystal Blessing', {pet = 'present', avatar = 'Shiva', when = 'combat', cooldown = 180}),
         A('assault', 'Assault (send avatar in)', 'Pet', 'ja', 'Assault', {target = '<bt>', pet = 'present', when = 'combat', once = true, on = {pet = true}}),
+        -- pet safety (1.11.0, his "complete all" 2026-12-28): a pet near death is saved, then fights again (or a new one is called)
+        A('release_low', 'Release the avatar when it is nearly dead (it is called again at full HP)', 'Pet', 'ja', 'Release', {pet = 'present', pet_hpp_below = 15, when = 'combat', cooldown = 30, on = {pet = true}}),
         A('apogee', 'Apogee', 'Pet', 'ja', 'Apogee', {pet = 'present', when = 'combat'}),
         -- 1.10.0 (pick by number, like the Beastmaster's Pet move 1-4): the avatar that's out, 1 = its strongest pact
         -- (the last in the game's Blood Pact menu). Rage on the mob in fights; Ward on me (a buff Ward waits while it's up).
@@ -434,6 +439,8 @@ jobs.PUP = {
         A('wind_maneuver', 'Wind Maneuver', 'Pet', 'ja', 'Wind Maneuver', {buff = 'Wind Maneuver', pet = 'present', when = 'combat', maneuver = true, on = {pet = true}}),
         A('light_maneuver', 'Light Maneuver', 'Pet', 'ja', 'Light Maneuver', {buff = 'Light Maneuver', pet = 'present', when = 'combat', maneuver = true, on = {pet = true}}),
         A('repair', 'Repair when automaton is low (needs oil)', 'Pet', 'ja', 'Repair', {pet = 'present', pet_hpp_below = 50, cooldown = 90}),
+        -- pet safety (1.11.0, his "complete all" 2026-12-28): a pet near death is saved, then fights again (or a new one is called)
+        A('retrieve_low', 'Retrieve: pull the automaton back when it is nearly dead', 'Pet', 'ja', 'Retrieve', {pet = 'present', pet_hpp_below = 20, when = 'combat', cooldown = 30, on = {pet = true}}),
         A('cooldown', 'Cooldown (when overloaded)', 'Pet', 'ja', 'Cooldown', {pet = 'present', need_buff = 'Overload', cooldown = 30}),
     },
 }

@@ -90,6 +90,40 @@ function share.on_cure(player, from, target, seconds)
     state.cured[target:lower()] = clock() + (tonumber(seconds) or 3) + 1
 end
 
+-- Any other player's cure on its way (1.11.0, his "complete all" 2026-12-28, item 2: "healer watches other healers. In an
+-- alliance, CharB skips a cure when another healer's cure is about to land on the same person"). Read from the action
+-- event everyone in the zone sends: a Cure starting (category 8, 24931) marks its target for the cast time + 1 s, like a
+-- Vanguard healer's vg_cured message does; an interrupt (28787) or the cast landing (category 4) clears it.
+-- Below share.emergency HP% (35) she cures anyway (being_cured says no there).
+local SINGLE_CURES = { ['Cure'] = true, ['Cure II'] = true, ['Cure III'] = true, ['Cure IV'] = true, ['Cure V'] = true,
+                       ['Cure VI'] = true, ['Full Cure'] = true, ['Cura'] = true }
+local others = {}       -- [caster id] = the lower-case name of whom their cure is going to
+
+function share.on_action(act, my_id, spells)
+    if not act or act.actor_id == my_id then return end
+    state.cured = state.cured or {}
+    if act.category == 8 then
+        local t = act.targets and act.targets[1]
+        local a = t and t.actions and t.actions[1]
+        if act.param == 24931 and a then
+            local sp = spells[a.param]
+            local mob = sp and SINGLE_CURES[sp.en] and windower.ffxi.get_mob_by_id(t.id)
+            if mob and mob.name then
+                local key = mob.name:lower()
+                local untl = clock() + (sp.cast_time or 2) + 1
+                if not state.cured[key] or state.cured[key] < untl then state.cured[key] = untl end
+                others[act.actor_id] = key
+            end
+        elseif act.param == 28787 and others[act.actor_id] then
+            state.cured[others[act.actor_id]] = nil
+            others[act.actor_id] = nil
+        end
+    elseif act.category == 4 and others[act.actor_id] then
+        state.cured[others[act.actor_id]] = clock() + 1   -- (landed: the party list shows the new HP within a second)
+        others[act.actor_id] = nil
+    end
+end
+
 -- Another healer is already curing this member (or the whole party with Curaga)?
 function share.being_cured(member)
     local c = state.cured or {}

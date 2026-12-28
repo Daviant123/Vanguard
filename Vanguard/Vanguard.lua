@@ -1,6 +1,6 @@
 _addon.name = 'Vanguard'
 _addon.author = 'Daviant'
-_addon.version = '1.10.0'
+_addon.version = '1.11.0'
 _addon.commands = {'vanguard', 'vg'}
 
 --[[
@@ -31,6 +31,7 @@ local cure = require('vg_cure')   -- which Cure / Curaga on whom (learned potenc
 local util = require('vg_util')
 local triggers = require('vg_triggers')
 local bridge = require('vg_bridge')
+local vlog = require('vg_log')       -- data/logs/<Name>_<date>.log: every [Vanguard] line and waiting reason, with the time (1.11.0)
 local jobs = require('vg_jobs')
 local engine = require('vg_actions')
 local menu = require('vg_menu')
@@ -480,6 +481,8 @@ local function now() return os.clock() end
 local function log(msg)
     windower.add_to_chat(207, '[Vanguard] ' .. msg)
     bridge.log(msg)
+    vlog.line(msg)
+    state.did = { t = msg, at = now() }        -- (the app's "doing now" line, 1.11.0)
 end
 
 ------------------------------------------------------------------------
@@ -517,6 +520,7 @@ local function waiting(text)
     local hist = state.why_hist
     if text and (not hist[#hist] or hist[#hist].text ~= text or now() - hist[#hist].at > 30) then
         hist[#hist + 1] = { text = text, at = now() }
+        vlog.line('waiting: ' .. text)
         while #hist > 10 do table.remove(hist, 1) end
     end
 end
@@ -1408,6 +1412,7 @@ end
 
 local guarded_move = crash.guard('movement', move_step)
 windower.register_event('prerender', function()
+    vlog.tick()
     local t = now()
     if state.hover then support.hover_tick() end     -- (Hover Shot step: stopped on time, not up to a tick late)
     -- an extra pass asked for by an event (wake, 1.3): due, and at least wake.gap after the last pass
@@ -1470,6 +1475,7 @@ end)
 
 windower.register_event('incoming chunk', function(id, data)
     mirror.incoming(id, data)          -- (menu mirroring: our own menu / shop opened - read only)
+    if id == 0x032 or id == 0x034 then state.menu_at = now() end   -- (an NPC menu opened: a zone change soon after is a warp, 1.11.0)
     scan.incoming(id, data)            -- (widescan list / track - read only)
     -- 0x02D "kill message": "<player> defeats <mob>", "<player> gains N experience / capacity points" (with the chain
     -- number). These never come through the 'action message' event, so kills / XP / CP / chains read 0 in his real game
@@ -1705,6 +1711,7 @@ windower.register_event('action', function(act)
     mages.on_action(act, player, res)
     stats.on_action(act, player, res)             -- (the combat report: chains, bursts, dispels, resists - 2.8)
     dancer.on_action(act, player)                 -- (a Step's Daze level on the mob, 1.7.0)
+    share.on_action(act, player.id, res.spells)   -- (another player's cure on its way: not cured twice, 1.11.0)
     -- Sortie: Degei / Aita's TP moves, and a proc element landing on them (anyone's spell)
     if act.category == 11 then
         local am, ab = windower.ffxi.get_mob_by_id(act.actor_id), res.monster_abilities[act.param]
@@ -1819,6 +1826,8 @@ windower.register_event('action', function(act)
             state.busy_until = now() + (act.category == 3 and (tonumber(settings.ws.after) or 2.5) or 1.5)
             local what = act.category == 6 and res.job_abilities[act.param] or act.category == 3 and res.weapon_skills[act.param]
             note_next_action(what or { en = act.category == 5 and 'item' or '?' })
+            -- (1.10.1) Divine Seal doubles my next cure: that heal must not be learned as the cure's normal size (vg_cure)
+            if act.category == 6 and what and what.en == 'Divine Seal' then cure.divine_seal_at = os.time() end
             -- our job ability landed: only the settle wait (1.2) when it's the one Vanguard sent, else the 1.5 s
             if not (act.category == 6 and ja_answered(act.param)) then wake(state.busy_until) end
             if act.category == 6 and first_action then
@@ -1921,6 +1930,13 @@ end)
 windower.register_event('zone change', function(new_id, old_id)
     local was_running = settings.enabled
     local pushed, ran_after = state.zone_push_until ~= nil, state.running and state.run_by == 'move'
+    -- (1.11.0) zoned soon after an NPC menu (Home Point, Survival Guide, Waypoint, Sortie device...): a warp, not a zone
+    -- line. Told to the others, so an alt following this character waits instead of running into the crystal.
+    if state.menu_at and now() - state.menu_at < 60 then
+        local me = windower.ffxi.get_player()
+        if me then windower.send_ipc_message(('vg_warped %s %d'):format(me.name, tonumber(new_id) or 0)) end
+        state.menu_at = nil
+    end
     stop_running()
     warp.on_zone()
     local ran_out = zonelines.on_zone(new_id, old_id)       -- (1.7.7: ran through a zone exit while farming: goes back)
@@ -1941,7 +1957,9 @@ windower.register_event('zone change', function(new_id, old_id)
     if settings.pause_on_zone and was_running and party.followed_through(new_id, old_id, pushed, ran_after) then
         -- 1.10.0: walked through a zone line after the leader: keep following, like a real party (farming stops)
         if settings.modules.farm then settings.modules.farm = false store.save(settings) end
-        log('Followed ' .. settings.leader .. ' through the zone line: still following (farming stopped)')
+        local how = (mirror.recent and mirror.recent(60)) and 'the warp' or 'the zone line'
+        state.leader_warp = nil
+        log('Followed ' .. settings.leader .. ' through ' .. how .. ': still following (farming stopped)')
     elseif settings.pause_on_zone and was_running then
         settings.enabled = false
         settings.modules.farm = false
@@ -1983,6 +2001,8 @@ windower.register_event('ipc message', function(msg)
     if lfrom then travel.on_lstate(player, lfrom, lflags) return end
     local pfrom, px, py, pz, pzone = msg:match('^vg_pos (%S+) (%-?[%d.]+) (%-?[%d.]+) (%-?[%d.]+) (%d+)$')
     if pfrom then party.on_pos(player, pfrom, tonumber(px), tonumber(py), tonumber(pz), tonumber(pzone)) return end
+    local wfrom, wzone = msg:match('^vg_warped (%S+) (%d+)$')
+    if wfrom then party.on_warped(player, wfrom, tonumber(wzone)) return end
     local sname, sleader, sjob, shp, smp, stp, sdist, sdo = msg:match('^vg_status (%S+) (%S+) (%S+) (%-?%d+) (%-?%d+) (%-?%d+) (%-?%d+) (%S+)$')
     if sname then hud.on_status(player, sname, sleader, sjob, shp, smp, stp, sdist, sdo) return end
     local rfrom, rarg = msg:match('^vg_rolls (%S+) (%S+)$')
@@ -2030,6 +2050,7 @@ local function farm_key(on, key)
 end
 
 windower.register_event('load', function()
+    vlog.tidy()
     cure.repair()                      -- (empty settings entries read back as tables: strings again, 1.4.1)
     do                                 -- (reaction rules that can never work: removed, saved, said - 1.9.3)
         local gone = require('vg_triggers').cleanup(settings)
@@ -2047,7 +2068,7 @@ windower.register_event('load', function()
 end)
 -- (scheduled jobs run guarded like the events: an error is a crash report, not red text - Phase 1 item 1.10; nothing
 -- in them yields)
-windower.register_event('login', function() coroutine.schedule(crash.guard('login: job profile', function() profiles.load_profile() end), 5) end)
+windower.register_event('login', function() vlog.reset(); coroutine.schedule(crash.guard('login: job profile', function() profiles.load_profile() end), 5) end)
 windower.register_event('job change', function()
     -- his request: stop the bot when the job changes (main or sub)
     if settings.stop_on_job and (settings.enabled or settings.modules.farm) then
@@ -2063,6 +2084,7 @@ windower.register_event('job change', function()
     coroutine.schedule(crash.guard('job change: job profile', function() profiles.load_profile() end), 2)
 end)
 windower.register_event('unload', function()
+    vlog.flush()
     -- running (or farming) when unloaded: carry on if it's loaded again within 90 s (a reload)
     settings.resume_until = settings.enabled and (os.time() + 90) or 0
     pcall(store.save, settings)

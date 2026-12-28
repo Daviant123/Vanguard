@@ -15,7 +15,7 @@ func TestPageMirrorScanShiftSimple(t *testing.T) {
 	page := string(b)
 	for _, want := range []string{
 		"function mirrorBox(p)", `"__all mirror on"`, "${mirrorBox(p)}",
-		"function scanBox()", "${scanBox()}", "(chars[n].snapshot || {}).scan]",
+		"function scanBox()", "${scanBox()}", "(chars[n].snapshot || {}).scan",
 		"function geoShiftBox(p)", "${geoShiftBox(p)}", `"set geo.shift "`, `"set geo.shift_to "`,
 		`let viewMode = "simple"`, "function viewTabs(all, p)", "function setView(v)", "viewTabs(allTabs, p)",
 	} {

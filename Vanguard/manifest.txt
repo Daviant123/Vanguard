@@ -20,6 +20,7 @@ vg_hud.lua
 vg_items.lua
 vg_jobs.lua
 vg_link.lua
+vg_log.lua
 vg_mages.lua
 vg_menu.lua
 vg_merge160.lua

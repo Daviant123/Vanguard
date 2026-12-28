@@ -141,11 +141,20 @@ end
 -- speed; spacing them by distance keeps the remembered path as long as before: ~200 yalms in 100 crumbs). When the
 -- list is full the oldest crumb goes, but the last few of the previous zone stay (the zone-line follow needs them).
 local CRUMB_GAP, CRUMB_MAX, KEEP_OLD_ZONE = 2, 100, 5
+party.WARP_JUMP, party.WARP_WAIT = 40, 90
 function party.on_pos(player, from, x, y, z, zone)
     if S.leader == '' or from:lower() ~= S.leader:lower() then return end
     state.crumbs = state.crumbs or {}
     local c = state.crumbs
     local last = c[#c]
+    -- (1.11.0, his "complete all" 2026-12-28, items 3-4: follow through Home Points, Sortie devices and other warps)
+    -- the leader warped: a jump of more than WARP_JUMP yalms in its zone (a Sortie device, a Home Point in the same
+    -- zone), or (on_warped) it zoned right after an NPC menu. The alts then don't run the path into the
+    -- crystal / device: they wait, and with menu mirroring on they take the same warp (vg_mirror).
+    -- (a zone change is told by the leader itself: vg_warped, see on_warped - a zone line is followed as before)
+    if last and last.zone == zone and math.abs(last.x - x) + math.abs(last.y - y) > party.WARP_JUMP then
+        state.leader_warp = { at = clock(), zone = zone, from = last.zone, x = x, y = y }
+    end
     state.leader_zone = zone
     if last and last.zone == zone and math.abs(last.x - x) + math.abs(last.y - y) < CRUMB_GAP then return end
     c[#c + 1] = { x = x, y = y, z = z, zone = zone, t = clock() }
@@ -207,6 +216,36 @@ local function catch_up(player, me, zone)
     return false
 end
 
+-- "vg_warped <leader> <zone>": the leader zoned right after an NPC menu (Home Point, Survival Guide, Sortie device...)
+function party.on_warped(player, from, zone)
+    if (S.leader or '') == '' or from:lower() ~= S.leader:lower() then return end
+    state.leader_warp = { at = clock(), zone = zone }
+    state.leader_zone = zone
+end
+
+-- The leader warped (state.leader_warp, set in on_pos / on_warped): stand and wait instead of running a path through walls (or into
+-- the Home Point crystal), up to WARP_WAIT s or until the leader is near again. With menu mirroring on, the alt walks
+-- to the same NPC / device and takes the same warp by itself (vg_mirror), then follows from there.
+function party.warp_wait(player, me, zone)
+    local lw = state.leader_warp
+    if not lw or not (S.modules and S.modules.follow) or (S.leader or '') == '' then return false end
+    if clock() - lw.at > party.WARP_WAIT then state.leader_warp = nil return false end
+    local c = state.crumbs or {}
+    local lp = c[#c]
+    -- (the leader's spot seen after the warp is near again: follow as usual)
+    if lp and (lp.t or 0) > lw.at and lp.zone == zone and dist2(me, lp.x, lp.y) < party.WARP_JUMP then state.leader_warp = nil return false end
+    local mir = package.loaded.vg_mirror
+    local mirroring = S.mirror and S.mirror.on
+    if not lw.told then
+        lw.told = true
+        h.log(mirroring and (S.leader .. ' used a warp: taking the same one (menu mirroring)')
+              or (S.leader .. ' used a warp: waiting here. Turn on Menu mirroring (Team tab) and the others take the same Home Point / device'))
+    end
+    if mir and mir.walking and mir.walking() then return true end    -- (mirror is running to the NPC itself)
+    h.stop_running()
+    return true
+end
+
 -- Called from Vanguard's movement step; returns true when it handled movement.
 function party.movement(player, me)
     -- Retreat: drop the fight and run back to the camp spot (or the leader), then hold.
@@ -225,6 +264,7 @@ function party.movement(player, me)
     end
     if state.hold then h.stop_running() return true end
     local zone = (windower.ffxi.get_info() or {}).zone
+    if party.warp_wait(player, me, zone) then return true end
     -- The leader zoned: run the rest of its path, then keep going the same way through the zone line.
     if S.modules.follow and S.follow.trail and state.leader_zone and state.leader_zone ~= zone and player.status == 0 then
         if state.zone_push_until and clock() < state.zone_push_until then
@@ -280,7 +320,8 @@ function party.followed_through(new_id, old_id, pushed, ran_after)
     if (S.leader or '') == '' or not (S.modules and S.modules.follow) then return false end
     if state.warp then return false end
     local mir = package.loaded.vg_mirror
-    if mir and mir.recent and mir.recent(60) then return false end
+    -- (1.11.0) a warp copied from the leader (menu mirroring: Home Point, Survival Guide...) into the leader's zone
+    if mir and mir.recent and mir.recent(60) then return tonumber(state.leader_zone) == tonumber(new_id) end
     if pushed or ran_after then return true end
     new_id, old_id = tonumber(new_id), tonumber(old_id)
     if tonumber(state.leader_zone) ~= new_id then return false end

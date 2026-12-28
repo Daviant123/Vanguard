@@ -72,6 +72,17 @@ local function load_job(j)
         local d = cure.DEFAULT[name]
         if d and tonumber(n) >= d * cure.FLOOR then learned[j][name] = tonumber(n) end
     end
+    -- (1.10.1, his report 2026-12-26 "CharB is way overcuring on whm and its wasting mp": she had learned Cure IV 480
+    -- under her Cure III 610, and Cure V 829 - so Cure IV was never used and anything past a Cure III got a V or VI.
+    -- A tier learned below a smaller tier of the same family is a bad number: it goes back to the starting guess.)
+    for _, list in ipairs({ cure.CURES, cure.CURAGAS }) do
+        local floor_ = 0
+        for _, n in ipairs(list) do
+            local v = learned[j][n]
+            if v and v < floor_ then learned[j][n] = nil; v = nil end
+            floor_ = math.max(floor_, v or cure.DEFAULT[n] or 0)
+        end
+    end
     return learned[j]
 end
 
@@ -98,15 +109,25 @@ end
 -- One of my cures landed for `amount` on a target that was missing `missing` HP (nil = unknown).
 -- A heal that filled the target says only "at least this much": it can raise the number, never lower it.
 cure.FLOOR = 0.5
+cure.LOW_SAMPLE = 0.8
+cure.DIVINE_SEAL = 78
 function cure.learn(name, amount, missing)
     if not cure.DEFAULT[name] or not amount or amount <= 0 then return end
     local j = job()
     local l = load_job(j)
     -- how much the target was missing isn't known (a cure from another feature, a Curaga on someone who was full):
     -- the number may only say "at least this much", like a heal that filled the target up
+    -- Divine Seal doubles the heal: not what this cure does normally (his CharB had "learned" Cure VI 1960) - ignored
+    local p = windower.ffxi.get_player()
+    for _, b in ipairs(p and p.buffs or {}) do if b == cure.DIVINE_SEAL then return end end
+    if cure.divine_seal_at and os.time() - cure.divine_seal_at <= 65 then cure.divine_seal_at = nil; return end
     local capped = (not missing) or amount >= missing * 0.97
     -- far under the starting guess: not a real full-strength heal (the target was nearly full) - ignored
     if not capped and amount < cure.DEFAULT[name] * cure.FLOOR then return end
+    -- (1.10.1) well under what it is known to heal: the target was healed by someone else (or regen) while I cast, so
+    -- the HP missing at the start of the cast was out of date. That made her Cure IV "480" and her Cure V "829", and so
+    -- the bigger cures for small hurts. Ignored: only a number near (or over) what it is known to do counts.
+    if not capped and amount < (l[name] or cure.DEFAULT[name]) * cure.LOW_SAMPLE then return end
     local before = l[name]
     if capped then
         if amount > (l[name] or cure.DEFAULT[name]) then l[name] = amount end

@@ -5,6 +5,27 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vanguard Control</title>
 <style>
+/* party & alliance grid (2.8.0; his ask 2026-12-28: CurePlease's look for alliance curing, not a copy) */
+.ally { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.ally .pt { border: 1px solid var(--line); border-radius: 8px; padding: 6px; }
+.ally .pt h4 { margin: 0 0 4px; font-size: 12px; color: var(--muted); font-weight: 600; }
+.ally .mem { display: grid; grid-template-columns: auto auto 1fr auto; align-items: center; gap: 4px; padding: 3px 0; border-top: 1px solid rgba(255,255,255,.04); }
+.ally .mem:first-of-type { border-top: 0; }
+.ally .mem.far { opacity: .5; }
+.ally .nm { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ally .bar { grid-column: 1 / -1; height: 6px; background: rgba(255,255,255,.07); border-radius: 3px; overflow: hidden; position: relative; }
+.ally .bar i { display: block; height: 100%; background: var(--good); transition: width .3s; }
+.ally .bar i.mid { background: var(--accent); } .ally .bar i.low { background: var(--bad); }
+.ally .mpbar { grid-column: 1 / -1; height: 3px; background: rgba(255,255,255,.05); border-radius: 2px; overflow: hidden; }
+.ally .mpbar i { display: block; height: 100%; background: var(--mp); }
+.ally .hpn { font-size: 11px; color: var(--muted); min-width: 34px; text-align: right; }
+.ally .star { cursor: pointer; color: var(--muted); user-select: none; font-size: 13px; }
+.ally .star.on { color: var(--accent); }
+.ally .empty-slot { font-size: 11px; color: var(--muted); padding: 3px 0; }
+.ally details { grid-column: 1 / -1; font-size: 11px; }
+.ally details summary { cursor: pointer; color: var(--muted); }
+.ally details .checks { margin-top: 3px; }
+
 :root {
   --bg: #14161b; --panel: #1c1f26; --panel-2: #232731; --line: #2e3340;
   --text: #e6e8ee; --muted: #8b92a3; --accent: #d4a54a; --accent-ink: #1a1408;
@@ -1259,6 +1280,12 @@ function cureAilment(target, ail) {
 // addon tries the others for 3 s (snapshot.unseen, a list of names; absent when there are none)
 // Why it isn't acting (2.2.0, addon 1.4.0, Maru-gun audit 3.1): the addon's snapshot "why" - asleep, stopping to
 // cast, a stratagem's spell next, a refused weapon skill, MP kept for cures... (//vg why lists the last ten)
+// What it did last (2.8.0, addon 1.11.0 snapshot.did / did_ago): "Cure IV -> Daviant (Daviant at 62%) · 4 s ago"
+function doingHint(s) {
+  if (!s.did) return "";
+  const ago = +s.did_ago || 0, t = ago < 60 ? ago + " s ago" : Math.floor(ago / 60) + " min ago";
+  return `<div class="hint" title="The last thing Vanguard did on this character">did: ${esc(s.did)} · ${t}</div>`;
+}
 function whyHint(s) {
   return s.why ? `<div class="hint" title="Why this character is waiting (//vg why in game lists the last ten)">waiting: ${esc(s.why)}</div>` : "";
 }
@@ -1318,7 +1345,7 @@ function boardBox() {
     ${names.map(n => { const s = chars[n].snapshot || {}, bl = arr(s.buffs);
       return `<tr><td><b>${esc(n)}</b><div class="hint">${esc(s.job || "")}</div></td>
         <td style="color:${s.hpp == null ? "inherit" : hpColor(s.hpp)}">${s.hpp ?? "?"}%</td><td>${s.mpp ?? "?"}%${mpHint(chars[n])}</td><td>${s.tp ?? 0}</td>
-        <td>${esc(s.status || "")}${s.target ? `<div class="hint">${esc(s.target)} ${s.target_hpp}%</div>` : ""}${unseenHint(s)}${whyHint(s)}</td>
+        <td>${esc(s.status || "")}${s.target ? `<div class="hint">${esc(s.target)} ${s.target_hpp}%</div>` : ""}${unseenHint(s)}${whyHint(s)}${doingHint(s)}</td>
         <td style="text-align:left">${bl.length ? bl.map(b => b.b
           ? `<span class="btag bad" title="Click: ${esc(cureSpellFor(b.n) ? (curerFor(cureSpellFor(b.n), n) || "nobody") + " casts " + cureSpellFor(b.n) : "no spell removes this")}" onclick="cureAilment('${esc(n)}', '${esc(b.n)}')">${esc(b.n)}</span>`
           : `<span class="btag">${esc(b.n)}</span>`).join("") : `<span class="hint">none</span>`}</td></tr>`; }).join("")}
@@ -1774,7 +1801,53 @@ function renderAddonBar() {
   bar.innerHTML = html;
 }
 
-function healTab(p) {
+// Party 1 / 2 / 3 like CurePlease's window (2.8.0, addon 1.11.0 snapshot.alliance): a box per member (cure them or not),
+// a star (priority), their HP / MP bars (updated in place every snapshot: allyBars), and for your own party the buffs
+// they get. Members out of cure range are dimmed. The other parties can only be cured and raised (game rule: buffs
+// like Haste reach your own party only).
+function allyGrid(p, s) {
+  const m = p.menu || {}, cfg = p.config || {}, h = cfg.heal || {};
+  const al = arr(s.alliance);
+  if (!al.length || !(m.can_cure || m.can_raise)) return "";
+  const ignore = arr(h.ignore).map(lc), prio = arr(h.priority).map(lc), me = lc(s.name || selected);
+  const pb = arr(m.party_buffs);
+  const have = new Set(arr(cfg.buffs).map(e => { let [sp, who] = e.split(">"); who = lc((who || "me").trim()); if (who === me) who = "me"; return lc(sp.trim()) + ">" + who; }));
+  const cell = x => {
+    const n = x.n, self = lc(n) === me, t = self ? "me" : n, on = !ignore.includes(lc(n)), pr = prio.includes(lc(n));
+    const buffs = x.p === 1 && pb.length ? `<details><summary>buffs</summary><div class="checks">${pb.map(sp =>
+      chk(sp, have.has(lc(sp) + ">" + lc(t)), `menu buff ${t} on ${sp}`, `menu buff ${t} off ${sp}`)).join("")}</div></details>` : "";
+    return `<div class="mem" data-ally="${esc(lc(n))}">
+      <input type="checkbox" title="Cure ${esc(n)}" ${on ? "checked" : ""} data-on="menu heal ${esc(n)} on" data-off="menu heal ${esc(n)} off">
+      <span class="star ${pr ? "on" : ""}" title="Priority: cured first, at the priority line" onclick="send('menu priority ${esc(n)} ${pr ? "off" : "on"}')">★</span>
+      <span class="nm ${self ? "me" : ""}">${esc(n)}${self ? " (self)" : ""}</span><span class="hpn">–</span>
+      <div class="bar"><i style="width:0"></i></div><div class="mpbar"><i style="width:0"></i></div>${buffs}</div>`;
+  };
+  const cols = [1, 2, 3].map(pt => {
+    const list = al.filter(x => x.p === pt);
+    if (pt > 1 && !list.length) return `<div class="pt"><h4>Party ${pt}</h4><div class="empty-slot">nobody</div></div>`;
+    return `<div class="pt"><h4>Party ${pt}${pt === 1 ? " (yours)" : ""}</h4>${list.map(cell).join("")}</div>`;
+  }).join("");
+  const other = al.some(x => x.p > 1);
+  return `<div class="box"><h3>Party &amp; alliance</h3><div class="ally">${cols}</div>
+    <div class="hint" style="margin-top:6px">Tick: cure them. ★: priority (cured first). Dimmed: out of cure range.
+      ${other ? (h.alliance ? "Parties 2 and 3 are cured under " + (h.alliance_at ?? 60) + " % (Alliance box below)." : "<b>Parties 2 and 3 are not cured</b> until \"Cure alliance members\" is on (Alliance box below).") : ""}
+      Buffs: your own party only (the game doesn't let Haste and the like reach the other parties).</div></div>`;
+}
+// The HP / MP bars of the grid, without redrawing the tab (a drawn-again tab closed the open "buffs" lists)
+function allyBars(s) {
+  for (const x of arr(s.alliance)) {
+    const el = document.querySelector(`.mem[data-ally="${CSS.escape(lc(x.n))}"]`);
+    if (!el) continue;
+    const hp = Math.max(0, Math.min(100, +x.h || 0)), mp = Math.max(0, Math.min(100, +x.m || 0));
+    const b = el.querySelector(".bar i"); b.style.width = hp + "%"; b.className = hp < 50 ? "low" : hp < 75 ? "mid" : "";
+    el.querySelector(".mpbar i").style.width = mp + "%";
+    el.querySelector(".hpn").textContent = hp + "%";
+    el.classList.toggle("far", !x.r);
+  }
+}
+
+function healTab(p, s) {
+  s = s || {};
   const m = p.menu || {}, cfg = p.config || {}, h = cfg.heal || {}, mods = cfg.modules || {};
   const party = arr(p.party), ignore = arr(h.ignore).map(lc), prio = arr(h.priority).map(lc), skip = arr(cfg.cleanse_skip).map(lc);
   return `<div class="stack">
@@ -1795,7 +1868,8 @@ function healTab(p) {
     ${cureSmartsBox(p)}
     ${m.can_cure ? cureTiers(h.tiers, m, h) : ""}
     ${recoveryBox(p)}
-    ${m.can_cure || m.can_raise || arr(m.cleanse).length ? `<div class="box"><h3>Party</h3>
+    ${allyGrid(p, s)}
+    ${!arr(s.alliance).length && (m.can_cure || m.can_raise || arr(m.cleanse).length) ? `<div class="box"><h3>Party</h3>
       ${party.length ? `<table class="grid"><thead><tr><th>Member</th><th>Heal &amp; cleanse</th><th title="Cured first, at the priority threshold">Priority</th></tr></thead><tbody>
       ${party.map((n, i) => `<tr><td class="${i === 0 ? "me" : ""}">${esc(n)}${i === 0 ? " (self)" : ""}</td>
         <td><input type="checkbox" ${ignore.includes(lc(n)) ? "" : "checked"} data-on="menu heal ${esc(n)} on" data-off="menu heal ${esc(n)} off"></td>
@@ -3452,16 +3526,18 @@ function renderPanel() {
     (chars[n].snapshot || {}).retreat, (chars[n].snapshot || {}).defense, (chars[n].snapshot || {}).leader,
     (chars[n].snapshot || {}).stats, chars[n].online, (chars[n].snapshot || {}).buffs, (chars[n].snapshot || {}).hpp,
     (chars[n].snapshot || {}).mpp, (chars[n].snapshot || {}).tp, (chars[n].snapshot || {}).status, (chars[n].snapshot || {}).target,
-    (chars[n].snapshot || {}).foe, chars[n].mp_mins, (chars[n].snapshot || {}).unseen, (chars[n].snapshot || {}).why, (chars[n].snapshot || {}).scan]) : 0;
+    (chars[n].snapshot || {}).foe, chars[n].mp_mins, (chars[n].snapshot || {}).unseen, (chars[n].snapshot || {}).why, (chars[n].snapshot || {}).scan, (chars[n].snapshot || {}).did, Math.floor(((chars[n].snapshot || {}).did_ago || 0) / 10)]) : 0;
   const bk = JSON.stringify([tab, p, s.leader, Object.keys(chars), team, tab === "app" ? [addon, crashes] : 0, tab === "strat" ? s.strat : 0, tab === "adv" || tab === "farm" ? c.nearby : 0,
     tab === "farm" ? [farmRuns.length, farmSub === "log" ? farmLogLines.length : 0, s.farm, s.enabled, s.stats, s.modules, s.status, Object.keys(chars).map(n => { const q = chars[n].snapshot || {}; return [q.leader, chars[n].online, q.hpp, q.mpp, q.status, q.target, q.target_hpp]; })] : 0,
+    tab === "heal" ? arr(s.alliance).map(x => x.p + x.n) : 0,
     tab === "team" ? [warpArm, Object.keys(chars).map(n => ((((chars[n].profile || {}).config || {}).known) || {}).warp), stopTimer.until, Math.floor((stopTimer.left || 0) / 60)] : 0]);
-  if (bk === bodyKey) return;
+  if (bk === bodyKey) { if (tab === "heal") allyBars(s); return; }
   bodyKey = bk;
-  const fn = {job: () => jobTab(c, p), scf: () => scfTab(c, p), heal:() => healTab(p), buffs: () => buffsTab(p), debuffs: () => debuffsTab(p),
+  const fn = {job: () => jobTab(c, p), scf: () => scfTab(c, p), heal:() => healTab(p, s), buffs: () => buffsTab(p), debuffs: () => debuffsTab(p),
               songs: () => songsTab(p), geo: () => geoTab(p), adv: () => advTab(p), team: () => teamTab(c, p),
               app: () => appTab(), strat: () => stratTab(c, p), news: () => newsTab(), farm: () => farmTab(c, p), chat: () => chatTab()}[tab];
   $("tabbody").innerHTML = fn();
+  if (tab === "heal") allyBars(s);
   if (tab === "chat") chatDraw();
 }
 

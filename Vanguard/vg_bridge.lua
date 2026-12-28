@@ -184,6 +184,25 @@ function bridge.flush_chat(force)
     if #out > 0 then send({ type = 'chat', name = p and p.name or '?', sid = c.sid, lines = out }) end
 end
 
+-- The party and alliance as the game shows them (1.11.0, his ask 2026-12-28: "for curing i like the cure please look
+-- better ... i do like the idea of it though for alliance"): the app's Healing tab draws Party 1 / 2 / 3 like that,
+-- with a box per member to cure them or not. { {p = party 1-3, n = name, h = HP %, m = MP %, r = in cure range} }
+local SLOTS = { 'p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'a10', 'a11', 'a12', 'a13', 'a14', 'a15', 'a20', 'a21', 'a22', 'a23', 'a24', 'a25' }
+function bridge.alliance()
+    local pt = windower.ffxi.get_party()
+    if not pt then return nil end
+    local out = {}
+    for i, k in ipairs(SLOTS) do
+        local m = pt[k]
+        if m and m.name then
+            local mob = m.mob
+            out[#out + 1] = { p = math.floor((i - 1) / 6) + 1, n = m.name, h = m.hpp or 0, m = m.mpp or 0,
+                              r = (mob and (mob.distance or 9999) <= 21 * 21) and true or false }
+        end
+    end
+    return #out > 1 and out or nil
+end
+
 local function snapshot(settings, state)
     local p = windower.ffxi.get_player()
     if not p then return nil end
@@ -220,6 +239,9 @@ local function snapshot(settings, state)
         plan = require('vg_plan').snap(p),
         unseen = bridge.unseen(state),
         why = state and state.why or nil,          -- why it isn't acting right now (1.4.0, waiting())
+        did = state and state.did and state.did.t or nil,                          -- the last thing it did (1.11.0)
+        did_ago = state and state.did and math.floor(now() - state.did.at) or nil,
+        alliance = bridge.alliance(),               -- Party 1 / 2 / 3 with HP (1.11.0, the Healing tab's grid)
         scan = require('vg_scan').snap(),          -- the NM tracked in widescan, from any character (1.5.0)
     }
 end
