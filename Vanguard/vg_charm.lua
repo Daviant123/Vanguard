@@ -108,8 +108,11 @@ function charm.set(list)
     util.job_set(S.charm_sleeps, job(), v)
 end
 
+-- 1.12.1 (his report 2026-12-29, "vanguard sees trusts as charmed characters"; Repose cast again and again on Sylvie
+-- and Koru-Moru): a trust is a monster on our side, and the game marks every one of them "charmed" - that flag is how
+-- it stays friendly. For a trust (an NPC in the party) only a real Charm status counts, never the flag.
 local function charmed(m, bl)
-    if m.charmed then return true end
+    if m.charmed and not m.is_npc then return true end
     for _, id in ipairs(bl or {}) do if CHARM[id] then return true end end
     return false
 end

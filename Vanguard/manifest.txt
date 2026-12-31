@@ -33,6 +33,7 @@ vg_paths.lua
 vg_plan.lua
 vg_profile.lua
 vg_quick.lua
+vg_rune.lua
 vg_safety.lua
 vg_scan.lua
 vg_scfollow.lua

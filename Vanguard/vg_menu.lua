@@ -248,6 +248,11 @@ function menu.config(settings)
 end
 
 -- Everything the panel's Team tab and job extras show (rounds 1-10 settings).
+local function rune_job()                                           -- (keeps a non-RUN's profile message under one packet)
+    local p = windower.ffxi.get_player()
+    return p and (p.main_job == 'RUN' or p.sub_job == 'RUN')
+end
+
 function menu.extra(settings)
     local setups = {}
     for name, s in pairs(settings.setups or {}) do if type(s) == 'table' then setups[#setups + 1] = s.name or name end end
@@ -271,6 +276,7 @@ function menu.extra(settings)
         end)(),
         aoe_na = m.aoe_na, saboteur = m.saboteur, stymie = m.stymie,
         cor_risk = c.risk, cor_range = c.range, cor_crooked = c.crooked,
+        run = rune_job() and settings.run or nil,                    -- (the Rune Fencer box, vg_rune 1.12.2: only for a RUN, main or sub)
         nitro = settings.songs.nitro, nitro_when = settings.songs.nitro_when, marcato = settings.songs.marcato, pianissimo = settings.songs.pianissimo,
         song_slots = settings.songs.slots, dummy = settings.songs.dummy, marcato_song = settings.songs.marcato_song,
         clarion_song = settings.songs.clarion_song, aoe_names = settings.songs.aoe_names,

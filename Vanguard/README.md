@@ -264,6 +264,21 @@ Settings are now saved safely with several characters running (one character's s
 - Settings: `//vg set mages.<name> <value>` (aoe_na, saboteur, stymie, accession, perpetuance, chain_every,
   strat_secs = seconds per stratagem charge, 33 with 550 Job Points).
 
+## Where settings are kept, Rune Fencer (new in 1.12.2 / Vanguard Control 2.9.1)
+
+- **Each character has its own settings file**, `Vanguard/data/chars/<Name>.lua`. It is written safely (to a spare file
+  first, then swapped in), so three windows saving at once can no longer put another character's old options back.
+  The first load copies your settings over from `data/settings.xml` (still kept as a backup). Every change also goes
+  into the job setup in use, so a login, job change or update doesn't bring older options back.
+- **"Load by itself on JOB (keeps changes)"** on the profile bar: the profile is loaded when that character is on that
+  job, and the changes you make afterwards are saved into the profile by themselves.
+- **Rune Fencer:** runes are picked by the enemy's element: a known boss's element (Sortie, Odyssey, Ambuscade...), the
+  moves it used this fight, or its family; otherwise the default (Tellus). Three runes go up before Valiance /
+  Vallation (two as a sub job). Gambit then Rayke when a Black Mage, Scholar or Geomancer can magic burst; Elemental
+  Sforzo, Liement or One for All on a big elemental move; Embolden before Phalanx. The Job tab's **Rune Fencer** box
+  sets the rune yourself (or three, like `Tellus+Tellus+Lux`), the default, the burst rune, and "COR reset" (a Corsair
+  resets your timers: Vanguard holds the other 5-minute abilities and uses only Gambit / Rayke).
+
 ## Corsair, Geomancer, Bard (new in 0.11.0, from the community job guides)
 
 - **Smarter Double-Up.** The Corsair stops on the lucky number or 11. It uses Snake Eye at 10 (for 11), one short of

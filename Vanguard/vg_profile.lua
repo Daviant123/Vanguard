@@ -163,11 +163,20 @@ local function apply_profile(pr)
     state.profile = pr
 end
 
-local function save_profile()
-    if not state.profile then return end
+-- The job setup now in use, written into the settings (not saved yet). Done before every save (vg_store's
+-- before_save, 1.12.2): a choice that only saved the settings - a module switch, a buff list - used to stay out of the
+-- job setup, and the next login, job change or update put the older setup back ("have to reclick a few options").
+-- Keyed by the job these settings are for (state.profile.job), not the job the character is on now: in the two
+-- seconds after a job change they still belong to the old job.
+local function snapshot()
+    if not state or not state.profile or not state.profile.job then return end
     util.job_set(settings.profiles, state.profile.job, encode_profile(state.profile))
     util.job_set(settings.menus, state.profile.job, menu.encode(settings))
-    store.save(settings)
+end
+
+local function save_profile()
+    if not state.profile then return end
+    store.save(settings)          -- (store.save puts the job setup in first: snapshot)
 end
 
 local function send_profile(player)
@@ -264,6 +273,7 @@ profiles.make_ctx = make_ctx
 profiles.default_ws = default_ws
 profiles.apply_profile = apply_profile
 profiles.save_profile = save_profile
+profiles.snapshot = snapshot
 profiles.send_profile = send_profile
 profiles.apply_rolls = apply_rolls
 profiles.load_profile = load_profile

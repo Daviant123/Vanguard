@@ -180,3 +180,60 @@ func TestNearbyKept(t *testing.T) {
 		t.Errorf("the Look around answer should reach the panel, got %.300s", rec.Body.String())
 	}
 }
+
+// Control 2.9.1 (a player's report 2026-12-31: options "randomly default back"): the "load by itself" profile keeps
+// the character's changes, so loading it by itself later never puts an old setup back.
+func TestAutoProfileKeepsChanges(t *testing.T) {
+	h := testHub(t)
+	dump := map[string]any{"job": "WHM", "profile": "role=healer|ws=", "menu": "m=heal", "settings": map[string]any{"heal": map[string]any{"cure_at": 60}}}
+	conn, got := fakeChar(t, h, "CharB", "WHM", dump)
+	h.handleProfiles(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/profiles?do=save&char=CharB&name=Healer", nil))
+	h.handleProfiles(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/profiles?do=save&char=CharB&name=Other", nil))
+	h.handleProfiles(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/profiles?do=auto&char=CharB&job=WHM&name=Healer", nil))
+	collect(got, 100*time.Millisecond)
+	prof, _ := json.Marshal(map[string]any{"type": "profile", "name": "CharB", "job": "WHM"})
+	conn.WriteToUDP(prof, h.conn.LocalAddr().(*net.UDPAddr))
+	collect(got, 2500*time.Millisecond) // the auto load
+	time.Sleep(6500 * time.Millisecond) // ...then it is "on" the character
+	h.mu.Lock()
+	ready := h.autoReady["CharB"]
+	h.mu.Unlock()
+	if ready != "WHM" {
+		t.Fatalf("after loading by itself, the profile should be kept saved (ready=%q)", ready)
+	}
+	// he changes the cure threshold: the character now answers with 72
+	dump["settings"] = map[string]any{"heal": map[string]any{"cure_at": 72}}
+	if !h.autoSave("CharB", "WHM") {
+		t.Fatal("a changed setup should be written into the profile")
+	}
+	p, _ := readProfile("WHM", "Healer")
+	if !strings.Contains(string(p.Data), "72") {
+		t.Errorf("the profile should now hold cure_at 72: %s", p.Data)
+	}
+	if h.autoSave("CharB", "WHM") {
+		t.Error("nothing changed: the file is not written again")
+	}
+	if o, _ := readProfile("WHM", "Other"); strings.Contains(string(o.Data), "72") {
+		t.Error("only the load-by-itself profile is kept saved, not the others")
+	}
+	// loading a different profile by hand: the load-by-itself one is left alone from then on
+	h.handleProfiles(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/profiles?do=load&char=CharB&job=WHM&name=Other", nil))
+	h.mu.Lock()
+	_, still := h.autoReady["CharB"]
+	h.mu.Unlock()
+	if still {
+		t.Error("after loading another profile by hand, the load-by-itself profile must not be overwritten")
+	}
+	// a job change stops it too
+	h.handleProfiles(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/profiles?do=load&char=CharB&job=WHM&name=Healer", nil))
+	time.Sleep(4500 * time.Millisecond)
+	cor, _ := json.Marshal(map[string]any{"type": "profile", "name": "CharB", "job": "COR"})
+	conn.WriteToUDP(cor, h.conn.LocalAddr().(*net.UDPAddr))
+	time.Sleep(200 * time.Millisecond)
+	h.mu.Lock()
+	_, still = h.autoReady["CharB"]
+	h.mu.Unlock()
+	if still {
+		t.Error("on another job the WHM profile is no longer kept saved")
+	}
+}

@@ -1,6 +1,6 @@
 _addon.name = 'Vanguard'
 _addon.author = 'Daviant'
-_addon.version = '1.12.0'
+_addon.version = '1.12.2'
 _addon.commands = {'vanguard', 'vg'}
 
 --[[
@@ -33,6 +33,7 @@ local triggers = require('vg_triggers')
 local bridge = require('vg_bridge')
 local vlog = require('vg_log')       -- data/logs/<Name>_<date>.log: every [Vanguard] line and waiting reason, with the time (1.11.0)
 local danger = require('vg_danger')   -- gaze: turn away, step out of areas, stun deadly moves (1.12.0)
+local rune = require('vg_rune')       -- Rune Fencer: runes by element, 3-rune wards, Gambit / Rayke (1.12.2)
 local jobs = require('vg_jobs')
 local engine = require('vg_actions')
 local menu = require('vg_menu')
@@ -291,6 +292,10 @@ local defaults = {
     -- a party member is under this HP%. //vg enfeebler on|off|count N|mobs <list>|pull on|off|stay on|off
     enfeebler = { on = false, count = 1, mobs = '', pull = false, range = 20, spells = '', stay = false, wait_hp = 50 },
     triggers = { t1 = '' },
+    -- Rune Fencer (vg_rune, 1.12.2): rune = auto | a rune | three joined with + (Tellus+Tellus+Lux); default = the rune
+    -- when Auto knows nothing; burst = auto (with a BLM / SCH / GEO) | on | off; burst_rune = auto (the defending rune
+    -- when the target doesn't absorb it) | a rune; cor_reset = only Gambit / Rayke of the 5-minute abilities
+    run = { rune = 'auto', default = 'Tellus', burst = 'auto', burst_rune = 'auto', cor_reset = false },
     bridge = { enabled = true, host = '127.0.0.1', port = 47000, interval = 1 },
     -- Playing alts (vg_alts): alerts on the leader's screen, mount sync, food & Reraise upkeep.
     -- Kept outside "modules" so presets don't switch them off.
@@ -428,10 +433,15 @@ local function load_settings()
     return config.load(defaults)
 end
 local settings = load_settings()
+store.set_defaults(defaults)
 store.tidy(settings)   -- no lists where text belongs (vg_store: they made every save crash)
+-- 1.12.2: this character's own file (data/chars/<Name>.lua) wins over settings.xml (vg_store: the shared file was
+-- rewritten by all three game windows and lost changes). Not logged in yet: at login.
+store.load_char(settings)
 if old_update then
     if old_update.repo then settings.updater.repo = old_update.repo end
     if old_update.check == false then settings.updater.check = false end
+    if store.loaded_for() then store.save(settings) end      -- (into this character's own file too, 1.12.2)
 end
 -- Running or not is decided now, not by whatever was saved last time: only Auto start starts it by itself.
 -- Windower's config library re-reads settings.xml right after loading and again at login (bringing back a saved
@@ -442,7 +452,7 @@ end
 local resuming = (tonumber(settings.resume_until) or 0) > os.time()
 settings.enabled = settings.autostart == true or resuming
 if type(config.register) == 'function' then
-    config.register(settings, function() store.tidy(settings) settings.enabled = settings.autostart == true or resuming end)
+    config.register(settings, function() store.on_reload(settings) store.tidy(settings) settings.enabled = settings.autostart == true or resuming end)
 end
 
 ------------------------------------------------------------------------
@@ -1010,6 +1020,7 @@ profiles.init(settings, state, { log = log, recently = recently, mark = mark, ca
     silenced = silenced, amnesia = amnesia, party_members = party_members, buffs_of = buffs_of,
     battle_target = battle_target, status_cures = heal.status_cures, PRIORITY_LABEL = decide.PRIORITY_LABEL,
     priority_order = decide.priority_order, party_engaged = decide.party_engaged })
+store.before_save = profiles.snapshot   -- (every save carries the job setup in use: vg_profile)
 
 ------------------------------------------------------------------------
 -- Main tick
@@ -1113,6 +1124,7 @@ bard.init(settings, state, {
     end,
 })
 mirror.init(settings, state, { log = log, save = function() store.save(settings) end })
+rune.init(settings, state, { party_members = party_members })
 danger.init(settings, state, { log = log, run_toward = function(...) return run_toward(...) end, stop_running = stop_running,
     casting = casting, silenced = silenced, amnesia = amnesia,
     is_leader = function(player) return settings.leader == '' or settings.leader:lower() == player.name:lower() end })
@@ -1922,17 +1934,19 @@ windower.register_event('action', function(act)
         if act.category == 7 and first_action then
             local ab = res.monster_abilities[first_action.param] or res.weapon_skills[first_action.param]
             if ab then triggers.note_mob('readies', ab.en, actor.name) end
+            if ab and act.param ~= 28787 then rune.on_readies(actor, ab.en, first.id) end    -- (its element: the runes, 1.12.2)
             -- danger awareness (1.12.0): 24931 readies, 28787 interrupted (a Stun landed)
-            if act.param == 28787 then danger.on_done(act.actor_id)
+            if act.param == 28787 then danger.on_done(act.actor_id) rune.on_done(act.actor_id)
             elseif res.monster_abilities[first_action.param] then
                 danger.on_readies(actor, first_action.param, first.id, player, res.monster_abilities[first_action.param].en)
                 wake()
             end
         elseif act.category == 11 then
             danger.on_done(act.actor_id)                     -- (the move went off: turn back, stop stepping out)
+            rune.on_done(act.actor_id)
         elseif act.category == 8 and act.param == 24931 and first_action then
             local sp = res.spells[first_action.param]
-            if sp then triggers.note_mob('casts', sp.en, actor.name) end
+            if sp then triggers.note_mob('casts', sp.en, actor.name) rune.on_cast(actor, sp) end
         end
     end
 end)
@@ -2095,7 +2109,14 @@ windower.register_event('load', function()
 end)
 -- (scheduled jobs run guarded like the events: an error is a crash report, not red text - Phase 1 item 1.10; nothing
 -- in them yields)
-windower.register_event('login', function() vlog.reset(); coroutine.schedule(crash.guard('login: job profile', function() profiles.load_profile() end), 5) end)
+windower.register_event('login', function()
+    vlog.reset()
+    -- (Windower's config library re-reads settings.xml at login; this character's own file wins - vg_store)
+    if store.loaded_for() ~= (windower.ffxi.get_player() or {}).name then
+        store.load_char(settings)
+        settings.enabled = settings.autostart == true
+    end
+    coroutine.schedule(crash.guard('login: job profile', function() profiles.load_profile() end), 5) end)
 windower.register_event('job change', function()
     -- his request: stop the bot when the job changes (main or sub)
     if settings.stop_on_job and (settings.enabled or settings.modules.farm) then
@@ -2646,6 +2667,7 @@ windower.register_event('addon command', function(cmd, ...)
         local p = presets[(args[1] or ''):lower()]
         for k in pairs(settings.modules) do settings.modules[k] = p and p[k] or false end
         log('preset: ' .. (args[1] or 'none'))
+        profiles.save_profile() profiles.send_profile()   -- (1.12.2: it wasn't saved, so a reload put the old switches back)
     elseif cmd == 'set' then
         local path = table.remove(args, 1)
         if path and set_value(path, table.concat(args, ' ')) then

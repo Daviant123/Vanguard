@@ -643,8 +643,8 @@ function renderProfBar(p) {
     <button onclick="profDelete()" ${mine.length ? "" : "disabled"}>Delete</button>
     <button onclick="profExport()" ${mine.length ? "" : "disabled"} title="Save this profile as a file to send a friend">Export…</button>
     <button onclick="profDo('do=import')" title="Add a profile file a friend sent you">Import…</button>
-    <label class="chk ${auto ? "" : "off"}" title="Loads by itself whenever ${esc(selected)} is on ${esc(job)}">
-      <input type="checkbox" id="profauto" ${auto ? "checked" : ""}><span>Load by itself on ${esc(job)}</span></label>
+    <label class="chk ${auto ? "" : "off"}" title="Loads by itself whenever ${esc(selected)} is on ${esc(job)}, and keeps what you change saved in it">
+      <input type="checkbox" id="profauto" ${auto ? "checked" : ""}><span>Load by itself on ${esc(job)} (keeps changes)</span></label>
     <span class="hint" style="margin-left:auto">Saved on this PC; load any profile onto any character.</span>`;
 }
 const profPick = () => ($("profsel") || {}).value || "";
@@ -787,6 +787,20 @@ function jobExtras(p) {
       x.cor_crooked || "", "")}</label></div>
     <div class="hint">Stops on the lucky number or 11, Snake Eye at 10 / one short of lucky / unlucky, Fold on a bust. Walks into range to roll.</div>
     ${quickDrawRow(p)}</div>`);
+  // Rune Fencer (1.12.2, from the RUN research): which runes, the burst (Gambit then Rayke), the COR reset hold
+  if (job === "RUN" && x.run) {
+    const R = x.run, runes = ["Ignis", "Gelus", "Flabra", "Tellus", "Sulpor", "Unda", "Lux", "Tenebrae"];
+    const vs = {Ignis: "ice", Gelus: "wind", Flabra: "earth", Tellus: "thunder", Sulpor: "water", Unda: "fire", Lux: "dark", Tenebrae: "light"};
+    const ro = runes.map(n => ({v: n, l: `${n} (vs ${vs[n]})`}));
+    out.push(`<div class="box"><h3>Rune Fencer</h3><div class="row" style="align-items:flex-end">
+    <label class="field" title="Auto: the boss's rune from the guides' table (Sortie, Odyssey), else the element the target last readied or cast, else the monster family, else the rune on the right">Runes ${sel("set run.rune ", withCur([{v: "auto", l: "Auto (by the target)"}].concat(ro), String(R.rune || "auto"), v => v), String(R.rune || "auto"))}</label>
+    <label class="field" title="The rune Auto uses when it knows nothing about the target">Auto's default ${sel("set run.default ", ro, String(R.default || "Tellus"))}</label>
+    <label class="field" title="Gambit, then Rayke, on three runes of the burst element (never one the target absorbs), then back to the defending runes">Burst ${sel("set run.burst ", [{v: "auto", l: "Auto: with a BLM / SCH / GEO"}, {v: "on", l: "Always"}, {v: "off", l: "Off"}], String(R.burst || "auto"))}</label>
+    <label class="field" title="Auto: the defending rune, when the target doesn't absorb its element">Burst rune ${sel("set run.burst_rune ", [{v: "auto", l: "Auto (defending rune)"}].concat(runes.map(n => ({v: n, l: n}))), String(R.burst_rune || "auto"))}</label></div>
+    ${chk("COR reset: hold the other 5-minute abilities (only Gambit / Rayke)", !!R.cor_reset, "set run.cor_reset true", "set run.cor_reset false",
+      "Top groups on Ongo use only Gambit and Rayke, so the Corsair's Random Deal always resets one of them. Battuta, Swordplay, Valiance and One for All wait.")}
+    <div class="hint">Wards (Vallation, Valiance, Pflug) go up only with all three runes and after the first Flash: then normal dispels can't take them. Three of the same rune or a mix: type it in the chat as //vg set run.rune Tellus+Tellus+Lux.</div></div>`);
+  }
   if (job === "RNG" && x.rng_hover_step !== undefined) out.push(`<div class="box"><h3>Ranger</h3>
     ${chk("Hover Shot: a short side step after each shot", !!x.rng_hover_step, "set rng.hover_step true", "set rng.hover_step false",
       "With Hover Shot up, after each ranged attack or ranged weapon skill it takes a half-second side step (left, then right, so it stays where it was) and faces the mob again. Never while casting, following, holding or with DO NOT MOVE. Default: off.")}
@@ -1502,7 +1516,7 @@ let cdOnlyLong = true;
 let cdMax = {};        // the longest wait seen per "Name|Ability" - tells which abilities have long recasts (kept in this browser)
 try { cdMax = JSON.parse(localStorage.getItem("vg_cdmax") || "{}") || {}; } catch (e) {}
 let cdLast = "", cdSaved = "";
-function fmtLeft(s) { s = Math.max(0, Math.round(s)); return s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}h` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; }
+function fmtRecast(s) { s = Math.max(0, Math.round(s)); return s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}h` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; }
 function renderCooldowns() {
   const box = $("cdbox"); if (!box) return;
   const names = Object.keys(chars).sort().filter(n => chars[n].online && arr((chars[n].snapshot || {}).cd).length);
@@ -1514,7 +1528,7 @@ function renderCooldowns() {
     for (const c of list) { const k = n + "|" + c.n; cdMax[k] = Math.max(cdMax[k] || 0, c.s); }
     if (cdOnlyLong) list = list.filter(c => c.sp || (cdMax[n + "|" + c.n] || 0) >= 60);
     const chips = list.map(c => c.s > 0
-      ? `<span class="btag" title="${esc(c.n)}: ready in ${fmtLeft(c.s)}">${esc(c.n)} ${fmtLeft(c.s)}</span>`
+      ? `<span class="btag" title="${esc(c.n)}: ready in ${fmtRecast(c.s)}">${esc(c.n)} ${fmtRecast(c.s)}</span>`
       : `<span class="btag landed" style="cursor:pointer" title="Click: ${esc(n)} uses ${esc(c.n)}${c.t === "bt" ? " on its target" : ""}" onclick="post('${esc(n)}', 'act ja ${c.t} ${esc(c.n)}')">${esc(c.n)}</span>`).join("");
     return `<tr><td><b>${esc(n)}</b></td><td style="text-align:left">${chips || `<span class="hint">${cdOnlyLong ? "no long cooldowns used yet" : "none"}</span>`}</td></tr>`;
   }).join("");

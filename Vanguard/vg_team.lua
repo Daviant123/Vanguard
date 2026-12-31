@@ -44,13 +44,15 @@ function team.load(player, name)
     S.leader, S.follow.formation = s.leader or S.leader, s.formation or S.follow.formation
     S.farm.targets, S.farm.pull_cmd = s.farm or S.farm.targets, s.pull or S.farm.pull_cmd
     S.upkeep.food, S.upkeep.reraise, S.mount.name = s.food or '', s.reraise or '', s.mount or S.mount.name
-    h.store(S)
+    -- (saved after it's put on, assist included: 1.12.2 - assist used to come back off after a reload)
     if player.main_job == s.job then
         h.load_profile(player)
         S.modules.assist = (s.assist == 'on')
         S.assist.approach = (s.approach ~= 'off')
+        h.store(S)
         h.log(('Setup "%s" loaded'):format(name))
     else
+        h.store(S)
         h.log(('Setup "%s" is for %s: it applies when this character is on %s'):format(name, s.job, s.job))
     end
     return true

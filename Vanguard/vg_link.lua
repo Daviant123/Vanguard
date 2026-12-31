@@ -21,7 +21,7 @@ local S, state, h
 local SECTIONS = {
     heal = true, cleanse = true, rest = true, mana = true, trusts = true, ws = true, assist = true, follow = true,
     alts = true, upkeep = true, mount = true, gear = true, away = true, share = true, alerts = true, mages = true,
-    cor = true, burst = true, strat = true,
+    cor = true, burst = true, strat = true, run = true,
     debuff = { retries = true },
     songs = { duration = true, refresh_before = true, when = true, nitro = true, nitro_when = true, marcato = true, pianissimo = true,
               slots = true, dummy = true, marcato_song = true, clarion_song = true, aoe_names = true },
@@ -70,6 +70,9 @@ function link.apply(player, p)
         if keys and type(S[sec]) == 'table' and type(vals) == 'table' then
             for k, v in pairs(vals) do
                 local cur = S[sec][k]
+                -- (1.12.2: an empty text saved as an empty list - by an older Vanguard - is still empty text)
+                if type(cur) == 'string' and type(v) == 'table' and next(v) == nil then v = '' end
+                if type(cur) == 'table' and next(cur) == nil and type(v) == 'string' then cur = '' S[sec][k] = '' end
                 if (keys == true or keys[k]) and cur ~= nil and type(cur) == type(v) then
                     if type(v) == 'table' then
                         for kk, vv in pairs(v) do
@@ -85,11 +88,14 @@ function link.apply(player, p)
     end
     if type(p.profile) == 'string' and p.profile ~= '' then util.job_set(S.profiles, p.job, p.profile) end
     if type(p.menu) == 'string' and p.menu ~= '' then util.job_set(S.menus, p.job, p.menu) end
-    h.store(S)
+    -- (put on first, then saved: every save writes the job setup in use into the settings - 1.12.2 - and saving
+    -- before loading wrote the old setup back over the profile)
     if player.main_job == p.job then
         h.load_profile(player)
+        h.store(S)
         return ('applied (%d settings)'):format(changed)
     end
+    h.store(S)
     return ('saved for %s: it applies when this character is on %s'):format(p.job, p.job)
 end
 

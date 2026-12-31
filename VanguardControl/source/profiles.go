@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -147,9 +148,120 @@ func (h *hub) autoProfile(name, job string) {
 		return
 	}
 	time.Sleep(2 * time.Second) // let the addon finish setting the job up first
-	if err := h.sendProfile(name, p); err == nil {
-		h.addLog("%s is on %s: loaded profile \"%s\".", name, job, prof)
+	if err := h.sendProfile(name, p); err != nil {
+		h.addLog("%s is on %s: couldn't load profile \"%s\" (%v).", name, job, prof, err)
+		return
 	}
+	h.addLog("%s is on %s: loaded profile \"%s\".", name, job, prof)
+	h.markAutoReady(name, job, prof, 6*time.Second)
+}
+
+// "Load by itself" keeps the profile saved (Control 2.9.1, a player's report 2026-12-31: "the profile set for each
+// char doesn't seem to save, have to reclick a few options, after a while it randomly defaults back"). The profile
+// file used to stay as it was when saved, and loading it by itself at every app start and job change put back
+// whatever had been changed since. Now, while a character is on the job with its "load by itself" profile on it,
+// its setup is written into that profile: a few seconds after a change from the app, and every 30 seconds (only
+// when something changed). Loading a different profile by hand stops this until the next job change.
+const autoSaveEvery = 30 * time.Second
+
+func (h *hub) markAutoReady(name, job, prof string, after time.Duration) {
+	go func() {
+		time.Sleep(after) // (the addon puts the profile on first)
+		if readAuto()[name][job] != prof {
+			return
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.jobs[name] != "" && h.jobs[name] != job {
+			return // changed job meanwhile
+		}
+		if h.autoReady == nil {
+			h.autoReady = map[string]string{}
+		}
+		h.autoReady[name] = job
+	}()
+}
+
+func (h *hub) stopAutoSave(name string) {
+	h.mu.Lock()
+	delete(h.autoReady, name)
+	h.mu.Unlock()
+}
+
+func (h *hub) autoSaveSoon(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.autoReady[name]; !ok {
+		return
+	}
+	if h.autoDue == nil {
+		h.autoDue = map[string]time.Time{}
+	}
+	h.autoDue[name] = time.Now().Add(4 * time.Second)
+}
+
+func (h *hub) autoSaveLoop() {
+	for range time.Tick(2 * time.Second) {
+		h.autoSaveTick(time.Now())
+	}
+}
+
+func (h *hub) autoSaveTick(now time.Time) {
+	type due struct{ name, job string }
+	var list []due
+	h.mu.Lock()
+	if h.autoDue == nil {
+		h.autoDue = map[string]time.Time{}
+	}
+	for name, job := range h.autoReady {
+		at, ok := h.autoDue[name]
+		if !ok {
+			at = now.Add(autoSaveEvery)
+			h.autoDue[name] = at
+		}
+		if !now.Before(at) {
+			list = append(list, due{name, job})
+			h.autoDue[name] = now.Add(autoSaveEvery)
+		}
+	}
+	h.mu.Unlock()
+	for _, d := range list {
+		h.autoSave(d.name, d.job)
+	}
+}
+
+// autoSave writes the character's setup into its "load by itself" profile for this job, if it changed.
+func (h *hub) autoSave(name, job string) bool {
+	prof := readAuto()[name][job]
+	if prof == "" {
+		return false
+	}
+	data, err := h.requestDump(name)
+	if err != nil {
+		return false
+	}
+	var head struct {
+		Job string `json:"job"`
+	}
+	json.Unmarshal(data, &head)
+	if head.Job != job {
+		return false // (changed job meanwhile)
+	}
+	p, err := readProfile(job, prof)
+	if err != nil {
+		return false
+	}
+	var a, b bytes.Buffer
+	if json.Compact(&a, p.Data) == nil && json.Compact(&b, data) == nil && bytes.Equal(a.Bytes(), b.Bytes()) {
+		return false // nothing changed
+	}
+	p.Data, p.Saved = data, time.Now().Format("2006-01-02 15:04")
+	out, _ := json.MarshalIndent(p, "", "  ")
+	if err := os.WriteFile(profilePath(job, prof), out, 0o644); err != nil {
+		h.addLog("Couldn't keep profile \"%s\" saved: %v", prof, err)
+		return false
+	}
+	return true
 }
 
 func (h *hub) handleProfiles(w http.ResponseWriter, r *http.Request) {
@@ -182,6 +294,9 @@ func (h *hub) handleProfiles(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		h.addLog("Saved %s's %s setup as profile \"%s\".", char, p.Job, name)
+		if readAuto()[char][p.Job] == name {
+			h.markAutoReady(char, p.Job, name, 0)
+		}
 	case "load":
 		p, err := readProfile(job, name)
 		if err != nil {
@@ -193,6 +308,11 @@ func (h *hub) handleProfiles(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		h.addLog("Loaded profile \"%s\" (%s) on %s.", name, job, char)
+		if readAuto()[char][job] == name {
+			h.markAutoReady(char, job, name, 4*time.Second)
+		} else {
+			h.stopAutoSave(char) // (another profile on it now: its "load by itself" one is left as it was)
+		}
 	case "delete":
 		if err := os.Remove(profilePath(job, name)); err != nil {
 			fail("Couldn't delete \"%s\": %v", name, err)
@@ -209,9 +329,22 @@ func (h *hub) handleProfiles(w http.ResponseWriter, r *http.Request) {
 			h.addLog("%s on %s: no profile loads by itself.", char, job)
 		} else {
 			m[char][job] = name
-			h.addLog("%s on %s: profile \"%s\" loads by itself.", char, job, name)
+			h.addLog("%s on %s: profile \"%s\" loads by itself (and keeps your changes).", char, job, name)
 		}
 		writeAuto(m)
+		h.stopAutoSave(char)
+		if name != "" {
+			// ticked while on that job: put it on now, so what is kept saved from here on is that profile
+			h.mu.Lock()
+			onJob := h.jobs[char] == job
+			h.mu.Unlock()
+			if p, err := readProfile(job, name); err == nil && onJob {
+				if err := h.sendProfile(char, p); err == nil {
+					h.addLog("Loaded profile \"%s\" (%s) on %s.", name, job, char)
+					h.markAutoReady(char, job, name, 4*time.Second)
+				}
+			}
+		}
 	case "export":
 		dest := saveDialog(shareDefaultName(job, name))
 		if dest == "" {

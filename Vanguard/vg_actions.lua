@@ -6,6 +6,7 @@ conditions, and remembers Phantom Roll totals for the Double-Up logic.
 local util = require('vg_util')
 local jobs = require('vg_jobs')
 local dancer = require('vg_dancer')
+local rune = require('vg_rune')
 
 local engine = {}
 
@@ -357,6 +358,8 @@ function engine.available(action, player, ja_set)
         return player.main_job == 'SMN'
     elseif action.kind == 'maneuvers' or action.kind == 'pup_mp' then   -- (a Puppetmaster)
         return player.main_job == 'PUP'
+    elseif action.kind == 'run' then                   -- (a Rune Fencer: runes by element, barspell - vg_rune)
+        return player.main_job == 'RUN'
     end
     return false
 end
@@ -551,11 +554,10 @@ local function conditions_ok(a, ctx)
     if a.hpp_above and v.hpp <= a.hpp_above then return false end      -- (Berserk and the like: not while hurt)
     if a.need_buff and not util.has_buff(p.buffs, util.buff_id(a.need_buff)) then return false end   -- Cooldown: Overload
     if a.maneuver and #engine.maneuver_picks(ctx.settings) > 0 then return false end   -- (1.10.0: the picked set decides)
-    if a.need_rune then                                                -- Vallation / Valiance / Pflug work off the runes up
-        local rune = false
-        for id = 523, 530 do if util.has_buff(p.buffs, id) then rune = true break end end
-        if not rune then return false end
-    end
+    -- Vallation / Valiance / Pflug work off the runes up: all of them (three as RUN), so normal dispels can't take the
+    -- ward and it cuts the most (1.12.2: one rune of any element was enough before)
+    if a.need_rune and rune.count(p.buffs) < math.max(1, rune.max(p)) then return false end
+    if (a.run_gate or a.after_flash or a.near_min or a.run_gap or a.five_min) and not rune.gate(a, ctx) then return false end
     if a.avatar then                                                   -- a blood pact belongs to one avatar
         local pet = windower.ffxi.get_mob_by_target('pet')
         if not pet or pet.name ~= a.avatar then return false end
@@ -714,6 +716,8 @@ local function try(a, ctx, ja_set)
                     full and "at full HP (Activate's timer resets)" or '(Activate is ready)'))
             end
         end
+    elseif a.kind == 'run' then
+        done = rune.try(a, ctx)
     elseif a.kind == 'ra' then
         local pre = prep(a, ctx, ja_set) if pre then return pre == 'sent' end
         windower.send_command('input /ra <t>')

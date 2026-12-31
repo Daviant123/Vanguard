@@ -62,6 +62,8 @@ type hub struct {
 	updateNow chan string
 	dumps     map[string]chan json.RawMessage // characters asked for their setup (profiles)
 	jobs      map[string]string               // last job seen per character (auto-load profiles)
+	autoReady map[string]string               // character -> job whose "load by itself" profile is on it now (kept saved)
+	autoDue   map[string]time.Time            // character -> when to save its "load by itself" profile next
 	timer     stopTimer                       // the stop timer (timer.go)
 	mu     sync.Mutex
 	conn   *net.UDPConn
@@ -162,6 +164,7 @@ func (h *hub) listen() {
 			changed := job != "" && h.jobs[name] != job
 			if changed {
 				h.jobs[name] = job
+				delete(h.autoReady, name) // (the other job's profile is no longer the one on it)
 			}
 			h.mu.Unlock()
 			if changed {
@@ -283,6 +286,9 @@ func (h *hub) handleSend(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if h.send(req.Target, cmd) {
 		sent = 1
+		if cmd != "profile" && cmd != "radar" && cmd != "dump" {
+			h.autoSaveSoon(req.Target) // (a change from the app: into its "load by itself" profile in a few seconds)
+		}
 		if cmd != "profile" && cmd != "radar" { // (the Farming tab asks for the radar every few seconds)
 			h.addLog("-> %s: %s", req.Target, cmd)
 		}
@@ -393,6 +399,7 @@ func main() {
 		}
 	}()
 	h.safeGo("listening to the characters", h.listen)
+	h.safeGo("keeping profiles saved", h.autoSaveLoop)
 	h.safeGo("stop timer", h.timerLoop)
 	loadAlarms()
 	h.safeGo("alarms", h.alarmLoop)
