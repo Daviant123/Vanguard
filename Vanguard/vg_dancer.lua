@@ -19,7 +19,11 @@ local function now() return os.clock() end
 
 -- Finishing Move 1-5 and (6+) (res.buffs 381-385, 588)
 local FM = { [381] = 1, [382] = 2, [383] = 3, [384] = 4, [385] = 5, [588] = 6 }
+-- (Grand Pas: Flourishes cost no finishing moves while it is up - as if I held plenty, 1.13.0)
+local GRAND_PAS = 507
+function dancer.grand_pas(buffs) return util.has_buff(buffs, GRAND_PAS) and true or false end
 function dancer.fm(player)
+    if player and player.buffs and dancer.grand_pas(player.buffs) then return 6 end
     local n = 0
     for _, id in ipairs((player and player.buffs) or {}) do
         if FM[id] and FM[id] > n then n = FM[id] end
@@ -69,6 +73,25 @@ function dancer.step_due(step_name, mob_id)
     return d.ends - now() <= dancer.REFRESH                           -- capped: only to keep it from running out
 end
 
+-- A Step action by what it is for (1.13.0). fm = finishing moves held; other_on = the after_step action is switched on.
+-- refill: a Step that is there for the finishing moves (Feather Step) - with that few left, or to keep its Daze from running
+-- out. refill_at_cap: a capped Daze still gives one move - worth 100 TP only with that few left.
+function dancer.step_wanted(a, mob_id, fm, other_on)
+    if a.after_step and other_on and dancer.level(a.after_step[2], mob_id) < dancer.MAX_LEVEL then return false end
+    local lv = dancer.level(a.name, mob_id)
+    local top = lv >= dancer.MAX_LEVEL
+    if a.refill then
+        return fm <= a.refill or (lv > 0 and dancer.left(a.name, mob_id) <= dancer.REFRESH)
+    end
+    if top and a.refill_at_cap and fm <= a.refill_at_cap then return true end
+    return dancer.step_due(a.name, mob_id)
+end
+
+function dancer.left(step_name, mob_id)
+    local d = daze[mob_id or 0] and daze[mob_id][dancer.DAZE[step_name] or '']
+    return d and math.max(0, d.ends - now()) or 0
+end
+
 function dancer.level(step_name, mob_id)
     local d = daze[mob_id or 0] and daze[mob_id][dancer.DAZE[step_name] or '']
     return d and d.ends > now() and d.lv or 0
@@ -76,8 +99,8 @@ end
 
 function dancer.reset() daze = {} end
 
--- What Healing Waltz removes (FFXIAH: what Erase, Paralyna, Blindna, Poisona, Viruna or Silena remove - not enemy
--- Bard songs, not Curse / Petrification / Doom). Names as res.buffs spells them.
+-- What Healing Waltz removes (BG Wiki Healing Waltz: what Erase removes, and Curse, paralysis, blindness, poison, disease,
+-- plague, silence - not enemy Bard songs, Petrification, Doom, Amnesia, Helix). Names as res.buffs spells them.
 local WALTZ_ERASE = { 'poison', 'paralysis', 'blindness', 'silence', 'disease', 'plague', 'slow', 'weight', 'bind',
     'addle', 'bio', 'dia', 'burn', 'frost', 'choke', 'rasp', 'shock', 'drown', 'flash', 'attack down', 'defense down',
     'accuracy down', 'evasion down', 'magic atk. down', 'magic def. down', 'magic acc. down', 'magic evasion down',
@@ -90,6 +113,7 @@ local function erase_set()
         local id = util.buff_id(n)
         if id then erase_ids[id] = n end
     end
+    erase_ids[9] = 'curse'                -- (two buffs are called curse: 9 is the one a Holy Water takes off, 1.13.0)
     return erase_ids
 end
 function dancer.removable(buffs)

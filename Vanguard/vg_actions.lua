@@ -332,7 +332,7 @@ function engine.ja_rules_ok(ja, p)
     if type(ja.type) == 'string' and ja.type:find('^Flourish') then
         local fm = false
         for _, id in ipairs(FINISHING) do if util.has_buff(p.buffs, id) then fm = true break end end
-        if not fm then return false end
+        if not fm and not dancer.grand_pas(p.buffs) then return false end
     end
     return true
 end
@@ -542,6 +542,17 @@ function engine.pets_allowed()
     return z.can_pet == true
 end
 
+-- The weapon skill coming next: this character's weapon skill chain (vg_wschain) or the Job tab's weapon skill.
+local function next_ws(ctx)
+    local c = package.loaded.vg_wschain
+    local list = c and c.list and ctx.state and c.list() or {}
+    return tostring(#list > 0 and list[c.step()] or (ctx.settings.ws or {}).name or '')
+end
+local function in_list(list, name)
+    for _, n in ipairs(list) do if n:lower() == name:lower() then return true end end
+    return false
+end
+
 local function conditions_ok(a, ctx)
     local p, v = ctx.player, ctx.player.vitals
     local w = a.when
@@ -571,6 +582,8 @@ local function conditions_ok(a, ctx)
     if a.party_above and lowest_party_hpp(ctx) < a.party_above then return false end    -- (Saber Dance: not while someone needs a Waltz)
     if a.fm_min and dancer.fm(p) < a.fm_min then return false end
     if a.fm_max and dancer.fm(p) > a.fm_max then return false end
+    if a.need_tp and (v.tp or 0) < a.need_tp and not util.has_buff(p.buffs, util.buff_id('Trance')) then return false end
+    if a.ws_not and in_list(a.ws_not, next_ws(ctx)) then return false end
     if a.hurt_min and dancer.hurt_count(ctx, a.party_below or 75, a.reach or 10) < a.hurt_min then return false end
     for _, b in ipairs(a.skip_buffs or {}) do
         if util.has_buff(p.buffs, util.buff_id(b)) then return false end
@@ -608,7 +621,7 @@ end
 ------------------------------------------------------------------------
 -- Execution
 ------------------------------------------------------------------------
-local function try(a, ctx, ja_set)
+local function try(a, ctx, ja_set, profile)
     local p = ctx.player
     ja_set = ja_set or ability_set()
     if ctx.recently('act:' .. a.id, a.cooldown or 5) then return false end
@@ -620,7 +633,19 @@ local function try(a, ctx, ja_set)
     -- about to run out) - a capped Daze gives one finishing move and costs 100 TP
     if a.step then
         if not mob or util.dist(mob) - (mob.model_size or 0) > (a.reach or 4) then return false end
-        if not dancer.step_due(a.name, mob.id) then return false end
+        local other_on = false
+        if a.after_step and profile then
+            for _, o in ipairs(engine.ordered(p.main_job, profile)) do
+                if o.id == a.after_step[1] then other_on = engine.enabled(o, profile) break end
+            end
+        end
+        if not dancer.step_wanted(a, mob.id, dancer.fm(p), other_on) then return false end
+        -- the 100 TP it costs never come out of a weapon skill that is ready (held for a skillchain, say; 1.13.0)
+        local set, tp = ctx.settings, p.vitals.tp or 0
+        local need = math.max(1000, tonumber((set.ws or {}).tp) or 1000)
+        if set.modules.ws and tp >= need and tp - 100 < need and not util.has_buff(p.buffs, util.buff_id('Trance')) then return false end
+        -- (Presto does nothing for a Daze that is already at its top level: kept for the next Step)
+        if a.pre == 'Presto' and dancer.level(a.name, mob.id) >= dancer.MAX_LEVEL then a = setmetatable({ pre = 'none' }, { __index = a }) end
     end
     if a.once and mob and ctx.state.action_once[a.id] == mob.id then return false end
     if (a.buff or a.buff_any or a.kind == 'roll' or (a.kind == 'ma' and buffs)) and buff_up(a, buffs) then
@@ -751,7 +776,9 @@ function engine.run(ctx, profile, filter)
         -- (vg_support.quick_draw), never from this list: the toggle only says whether that feature may use it
         if not a.reactive and not songs_own and not owned and (not filter or filter(a)) and engine.enabled(a, profile) and not engine.refused(a.id)
             and engine.available(a, ctx.player, ja_set) then
-            if try(engine.effective(a, profile), ctx, ja_set) then return true end
+            -- ws_auto: switched on by hand it goes before any weapon skill, by itself only before the ones it suits (1.13.0)
+            local suits = not a.ws_auto or profile.toggles[a.id] == true or in_list(a.ws_auto, next_ws(ctx))
+            if suits and try(engine.effective(a, profile), ctx, ja_set, profile) then return true end
         end
     end
     return false

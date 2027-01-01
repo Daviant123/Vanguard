@@ -30,6 +30,10 @@ Action fields
   step     a Dancer Step: only in melee reach, and only while its Daze on this mob needs it (vg_dancer)
   party_above  not while anyone in the party is under this HP % (Saber Dance: the Waltzes get their turn)
   skip_buffs  not while any of these buffs is up on me
+  need_tp     my TP at least this (unlike tp_min it doesn't tie the action to weapon skills)
+  refill / refill_at_cap / after_step   a Step only with this few finishing moves left / the same once its Daze is at
+              its top level / only once another Step's Daze is at its top level (vg_dancer.step_wanted)
+  ws_not / ws_auto   never before these weapon skills / on by itself only for these (switched on by hand: for all)
   skip_acts   not within 4 s of these actions (their buff may not show yet)
   hurt_min with party_below: at least this many party members within reach (10') under it (Divine Waltz)
   first    in the group that runs before weapon skills (emergency heals)
@@ -459,19 +463,28 @@ jobs.PUP = {
 --   Curing Waltz III is the efficient heal, IV / V for emergencies (each Waltz has its own timer), Divine Waltz II when 3+
 --   are hurt, Healing Waltz takes an ailment off a party member, Contradance doubles an emergency Waltz.
 --   Trance / Grand Pas (SP), Violent Flourish (stun), Chocobo Jig II: there, off.
+-- 1.13.0 (his request 2027-01-01: "a deep dive on how to play dnc for a default dnc vanguard profile"; every BG Wiki
+-- Dancer page, the Kaius / Dumo / Iminiillusions guides and the newest pages of the FFXIAH thread, notes in RESEARCH.md):
+--   A capped Daze gives one finishing move even with Presto, so once Box Step is at 10 the moves ran dry and Climactic /
+--   Building stopped going. Feather Step (criticals, "mandatory" next to Box) now refills them: refill = step when that
+--   few moves are left; after_step = only once that Step is at 10 on this mob. Box Step at 10: again with no moves at all.
+--   Climactic only with 3+ moves (each move is one forced critical) and only for weapon skills that hit hard on their first
+--   hit (ws_not); Pyrrhic Kleos gets Striking Flourish instead (ws_auto: on by itself for that weapon skill).
+--   Saber Dance blocks Waltzes: in an emergency Fan Dance ends it (the game's own rule), then the Waltz goes.
 jobs.DNC = {
     roles = {'melee', 'tank'},
-    ws = {"Rudra's Storm", 'Pyrrhic Kleos', 'Evisceration', 'Exenterator', 'Aeolian Edge', 'Dancing Edge'},
+    ws = {"Rudra's Storm", 'Ruthless Stroke', 'Shark Bite', 'Evisceration', 'Pyrrhic Kleos', 'Exenterator', 'Dancing Edge', 'Aeolian Edge'},
     actions = {
         -- emergencies: before weapon skills (first = in the group that goes before them)
+        A('fan_rescue', 'Fan Dance to end Saber Dance (someone is dying: Waltzes work again)', 'Healing', 'ja', 'Fan Dance', {party_below = 35, need_buff = 'Saber Dance', need_tp = 500, when = 'always', cooldown = 10, first = true, on = {melee = true}}),
         A('waltz5', 'Curing Waltz V (emergency, party heal)', 'Healing', 'ja', 'Curing Waltz V', {target = 'lowest', party_below = 30, when = 'always', cooldown = 4, first = true, on = true}),
         A('waltz4', 'Curing Waltz IV (emergency, Contradance first)', 'Healing', 'ja', 'Curing Waltz IV', {target = 'lowest', party_below = 40, when = 'always', cooldown = 4, first = true, pre = 'Contradance', on = true}),
         A('divine_waltz2', 'Divine Waltz II (3+ hurt near me)', 'Healing', 'ja', 'Divine Waltz II', {party_below = 60, hurt_min = 3, when = 'always', cooldown = 6, first = true, on = true}),
         A('divine_waltz', 'Divine Waltz (3+ hurt near me)', 'Healing', 'ja', 'Divine Waltz', {party_below = 60, hurt_min = 3, when = 'always', cooldown = 6, first = true}),
         -- right before a weapon skill
-        A('climactic', 'Climactic Flourish (before WS)', 'Offense', 'ja', 'Climactic Flourish', {tp_min = 1000, fm_min = 1, buff = 'Climactic Flourish', skip_buffs = {'Building Flourish'}, skip_acts = {'building', 'striking', 'ternary'}, on = {melee = true}}),   -- (on me, needs a finishing move)
-        A('building', 'Building Flourish (before WS, Climactic on recast)', 'Offense', 'ja', 'Building Flourish', {tp_min = 1000, fm_min = 1, buff = 'Building Flourish', skip_buffs = {'Climactic Flourish'}, skip_acts = {'climactic'}, on = {melee = true}}),
-        A('striking', 'Striking Flourish (before WS)', 'Offense', 'ja', 'Striking Flourish', {tp_min = 1000, fm_min = 2, buff = 'Striking Flourish', skip_buffs = {'Climactic Flourish'}, skip_acts = {'climactic', 'building'}}),
+        A('climactic', 'Climactic Flourish (before WS)', 'Offense', 'ja', 'Climactic Flourish', {tp_min = 1000, fm_min = 3, ws_not = {'Pyrrhic Kleos', 'Exenterator', 'Dancing Edge', 'Aeolian Edge'}, buff = 'Climactic Flourish', skip_buffs = {'Building Flourish'}, skip_acts = {'building', 'striking', 'ternary'}, on = {melee = true}}),   -- (on me)
+        A('striking', 'Striking Flourish (before WS; by itself for Pyrrhic Kleos)', 'Offense', 'ja', 'Striking Flourish', {tp_min = 1000, fm_min = 2, ws_auto = {'Pyrrhic Kleos'}, buff = 'Striking Flourish', skip_buffs = {'Climactic Flourish', 'Building Flourish'}, skip_acts = {'climactic', 'building'}, on = {melee = true}}),
+        A('building', 'Building Flourish (before WS, Climactic on recast)', 'Offense', 'ja', 'Building Flourish', {tp_min = 1000, fm_min = 1, buff = 'Building Flourish', skip_buffs = {'Climactic Flourish', 'Striking Flourish'}, skip_acts = {'climactic', 'striking'}, on = {melee = true}}),
         A('ternary', 'Ternary Flourish (before WS)', 'Offense', 'ja', 'Ternary Flourish', {tp_min = 1000, fm_min = 3, buff = 'Ternary Flourish', skip_buffs = {'Climactic Flourish'}, skip_acts = {'climactic', 'building', 'striking'}}),
         -- dances
         A('saber_dance', 'Saber Dance (no Waltzes while it is up)', 'Buffs', 'ja', 'Saber Dance', {buff = 'Saber Dance', party_above = 50, on = {melee = true}}),
@@ -482,9 +495,9 @@ jobs.DNC = {
         A('healing_waltz', 'Healing Waltz (an ailment off a party member)', 'Healing', 'ja', 'Healing Waltz', {target = 'ailing', when = 'always', cooldown = 8, on = true}),
         -- finishing moves
         A('no_foot_rise', 'No Foot Rise (out of finishing moves)', 'Offense', 'ja', 'No Foot Rise', {fm_max = 0, on = {melee = true, tank = true}}),
-        A('box_step', 'Box Step (Defense down, Presto first)', 'Debuffs', 'ja', 'Box Step', {target = '<t>', step = true, pre = 'Presto', on = {melee = true, tank = true}}),
+        A('box_step', 'Box Step (Defense down, Presto first)', 'Debuffs', 'ja', 'Box Step', {target = '<t>', step = true, refill_at_cap = 0, pre = 'Presto', on = {melee = true, tank = true}}),
         A('quickstep', 'Quickstep (Evasion down, Presto first)', 'Debuffs', 'ja', 'Quickstep', {target = '<t>', step = true, pre = 'Presto'}),
-        A('feather_step', 'Feather Step (critical hits, Presto first)', 'Debuffs', 'ja', 'Feather Step', {target = '<t>', step = true, pre = 'Presto'}),
+        A('feather_step', 'Feather Step (critical hits; refills finishing moves once Box Step is at 10)', 'Debuffs', 'ja', 'Feather Step', {target = '<t>', step = true, after_step = {'box_step', 'Box Step'}, refill = 2, pre = 'Presto', on = {melee = true}}),
         A('stutter_step', 'Stutter Step (Magic Evasion down)', 'Debuffs', 'ja', 'Stutter Step', {target = '<t>', step = true, pre = 'Presto'}),
         A('reverse_flourish', 'Reverse Flourish (finishing moves to TP)', 'Offense', 'ja', 'Reverse Flourish', {tp_max = 1000, fm_min = 4, cooldown = 30}),
         A('animated_flourish', 'Animated Flourish (pull hate)', 'Defense', 'ja', 'Animated Flourish', {target = '<t>', fm_min = 1, cooldown = 30, on = {tank = true}}),

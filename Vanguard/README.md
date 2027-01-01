@@ -22,22 +22,10 @@ Vanguard is free and always will be: no paid features, subscriptions, keys, ads 
 
 Tip: right-click the exe > **Send to** > **Desktop (create shortcut)** for an icon on your desktop.
 
-### Ubuntu / Linux (FFXI in Wine, Lutris, Steam / Proton or Bottles)
+### Linux
 
-### [⬇ Download Vanguard for Linux (tar.gz)](https://github.com/Daviant123/Vanguard/raw/main/Vanguard-linux.tar.gz)
-
-The game, Windower and the Vanguard addon run inside Wine as usual; Vanguard Control runs as a normal Linux app and
-talks to them on your own PC (127.0.0.1), the same as on Windows. It gets the same updates as the Windows version.
-
-1. Unpack it, open a terminal in the `Vanguard` folder and run `./install.sh` (it puts the app in
-   `~/.local/share/vanguard-control`, adds **Vanguard Control** to your applications menu and starts it).
-   Or just run `./vanguard-control-linux` from the folder.
-2. The app looks for Windower inside your Wine prefixes (`~/.wine`, Lutris `~/Games`, Steam / Proton `compatdata`,
-   Bottles, PlayOnLinux). If it doesn't find it, click **Choose folder** and pick the folder with `Windower.exe`
-   (for example `~/.wine/drive_c/Program Files (x86)/Windower4`). The folder picker needs `zenity` (`sudo apt install
-   zenity`) - Ubuntu usually has it.
-3. Start the game; your characters appear in the app's window (it opens in your browser, or in Chrome / Chromium's
-   app window when you have one).
+No longer updated. The last Linux version is
+[Vanguard Control 2.9.1](https://github.com/Daviant123/Vanguard/raw/d7c6cef063b3fbff2e0b34b4622678ea779e4f80/Vanguard-linux.tar.gz) (it stays on that version).
 
 ## Updates (automatic)
 
@@ -263,6 +251,16 @@ Settings are now saved safely with several characters running (one character's s
   detonation) to pick another, `//vg chain off` to stop.
 - Settings: `//vg set mages.<name> <value>` (aoe_na, saboteur, stymie, accession, perpetuance, chain_every,
   strat_secs = seconds per stratagem charge, 33 with 550 Job Points).
+
+## Dancer (1.7.0, better in 1.13.0 / Vanguard Control 2.10.0)
+
+Works by itself on a Dancer (Job tab: every part can be switched off):
+- **Steps:** Presto + Box Step to level 10, then Feather Step whenever 2 or fewer finishing moves are left.
+- **Before weapon skills:** Climactic Flourish with 3+ moves, Building Flourish the rest of the time; Striking Flourish
+  for Pyrrhic Kleos. No Foot Rise when out of moves.
+- **Dances:** Haste Samba and Saber Dance; Fan Dance as tank. If someone drops to 35 %, Fan Dance ends Saber Dance so
+  the emergency Waltz can go.
+- **Healing:** Curing Waltz III, IV / V in emergencies, Divine Waltz II when 3+ are hurt, Healing Waltz for ailments.
 
 ## Where settings are kept, Rune Fencer (new in 1.12.2 / Vanguard Control 2.9.1)
 
