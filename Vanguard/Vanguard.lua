@@ -1,6 +1,6 @@
 _addon.name = 'Vanguard'
 _addon.author = 'Daviant'
-_addon.version = '1.13.0'
+_addon.version = '1.15.1'
 _addon.commands = {'vanguard', 'vg'}
 
 --[[
@@ -112,7 +112,9 @@ local defaults = {
     -- move_tick (Silmaril audit 1.1): seconds between movement / steering passes (following, formation, trail, closing
     -- in on the mob), between the 0.25 s decision passes. 0 (or as much as tick) = movement only with the decisions.
     -- 0.1 = steering 10 times a second (the default since 1.10.0; fast_set: switched to 0.1 once per character)
-    follow = { distance = 2.5, max_distance = 40, formation = 'spread', trail = true, move_tick = 0.1, fast_set = false },
+    -- keep_zone (1.14.0, his request 2027-01-01): a character following a leader stays on after any zone change (Follow, Assist,
+    -- cures...; farming still stops), whatever pause_on_zone says. Off: only after walking / warping after the leader.
+    follow = { distance = 2.5, max_distance = 40, formation = 'spread', trail = true, move_tick = 0.1, fast_set = false, keep_zone = true },
     party = { accept = true },          -- accept party invites from the leader / other Vanguard characters
     -- disengage: stop when the leader stops; defend: fight back when attacked while the leader is idle
     assist = { engage = true, approach = true, melee_range = 3.0, engage_range = 25, disengage = true, defend = true,
@@ -280,7 +282,10 @@ local defaults = {
             -- shift_to ('mob' = the battle target, 'leader'), so it covers the fighters while the Geomancer stays
             -- back. He allowed this one packet change (the cast's own offset, CLAUDE.md).
             shift = 0, shift_to = 'mob' },
-    mirror = { on = false },              -- menu mirroring (vg_mirror, 1.5.0): //vg mirror on|off
+    -- menu mirroring (vg_mirror, 1.5.0): //vg mirror on|off; follow = a follower copies its leader's clicks (1.14.0);
+    -- what is copied (1.15.0): menus, warps, trades, buys, walk (kinds = the 1.15.0 switches were set up)
+    town = { quiet = true },   -- 1.15.1: in a town (no pets allowed there, or the Mog House) no buffs, songs, abilities or trusts
+    mirror = { on = false, follow = true, menus = true, warps = true, trades = false, buys = false, walk = true, kinds = 0 },
     danger = { on = true, gaze = true, dodge = true, stun = true, leader = false },   -- danger awareness (vg_danger, 1.12.0)
     -- widescan NMs (vg_scan, 1.5.0): watch '' = the Sortie bosses; say = also in chat (off since 1.5.3: SortiePlus's
     -- own widescan tracking made it spam)
@@ -844,6 +849,7 @@ local function do_movement(player)
     if not me then return end
     if support.hover_tick() then return end          -- a Ranger's Hover Shot side step (vg_support): it owns the walk
     if mirror.walking() then return end              -- menu mirroring is walking us to an NPC (vg_mirror): it owns the walk
+    if mirror.in_menu() then stop_running() return end       -- ...and its (hidden) menu is open: stand still
     if danger.move_tick(me) then return end          -- a gaze: back turned; an area move: stepping out (vg_danger, 1.12.0)
     -- bringing a mob back to camp comes first (abilities wait until it's there)
     state.farm_bringing = nil
@@ -1123,7 +1129,7 @@ bard.init(settings, state, {
         return false
     end,
 })
-mirror.init(settings, state, { log = log, save = function() store.save(settings) end })
+mirror.init(settings, state, { log = log, save = function() store.save(settings) pcall(profiles.send_profile) end })   -- (the app sees the switch)
 rune.init(settings, state, { party_members = party_members })
 danger.init(settings, state, { log = log, run_toward = function(...) return run_toward(...) end, stop_running = stop_running,
     casting = casting, silenced = silenced, amnesia = amnesia,
@@ -1266,6 +1272,19 @@ local function leader_walking(player)
     return state.lw_moved ~= nil and t - state.lw_moved < 1.5
 end
 
+-- 1.15.1 (his ask 2027-01-01: "vanguard shouldnt try to buff in cities or summon trusts"): a town is a zone where the
+-- game allows no pets (res.zones' can_pet: the cities, Mog Garden, Whitegate, Safehold, Nashmau, airships...) or the Mog
+-- House. Mount Kamihr and Gwora's Throne Room have no can_pet either but have fights: not towns. town.quiet false: as before.
+local NOT_TOWN = { [282] = true, [299] = true }
+local function in_town()
+    if settings.town and settings.town.quiet == false then return false end
+    local info = windower.ffxi.get_info()
+    if not info then return false end
+    if info.mog_house then return true end
+    local z = info.zone and res.zones[info.zone]
+    return z ~= nil and info.zone ~= 0 and not NOT_TOWN[info.zone] and z.can_pet ~= true
+end
+
 local function tick()
     local player = windower.ffxi.get_player()
     if not player then state.tick_player = nil return end
@@ -1352,7 +1371,10 @@ local function tick()
     if decide.desync_check(player) then return end                          -- (only re-sends a fight we're already in)
     if not ef_gap and combat.on_engage(player) then return end      -- (once per new mob; a farm pull wins)
 
-    if settings.modules.triggers and triggers.run(settings, player, state) then
+    -- in town only raise, cures and ailments (no buffs, songs, bubbles, rolls, abilities, reactions, food or trusts)
+    local town = in_town()
+    state.in_town = town or nil
+    if settings.modules.triggers and not town and triggers.run(settings, player, state) then
         state.busy_until = now() + 1.5
         return
     end
@@ -1421,11 +1443,12 @@ local function tick()
     local walking = not ef_gap and not settings.modules.farm and settings.modules.follow and player.status == 0
         and not decide.party_engaged(player) and leader_walking(player)
     local URGENT = {raise = true, cures = true, ailments = true, fighting = true, abilities = true, ws = true}
+    local TOWN_OK = {raise = true, cures = true, ailments = true}
     state.walk_hold = walking or nil                               -- (the status box can say so; no chat line: he walks a lot)
     for _, k in ipairs(decide.priority_order(player.main_job)) do
-        if (not walking or URGENT[k]) and groups[k]() then return end
+        if (not walking or URGENT[k]) and (not town or TOWN_OK[k]) and groups[k]() then return end
     end
-    if walking then return end
+    if walking or town then return end
     local _ = alts.upkeep(player) or do_rest(player) or decide.do_trusts(player) or farm_tick(player)
 end
 
@@ -1493,8 +1516,8 @@ windower.register_event('outgoing chunk', function(id, original, modified, injec
 end)
 
 windower.register_event('incoming chunk', function(id, data)
-    mirror.incoming(id, data)          -- (menu mirroring: our own menu / shop opened - read only)
     if id == 0x032 or id == 0x034 then state.menu_at = now() end
+    if mirror.incoming(id, data) then return true end      -- (a copied click's own menu: kept off this screen)
     if id == 0x068 and #data >= 0x10 then                           -- (my pet's HP / MP %: the automaton MP trick, 1.11.1)
         local me = windower.ffxi.get_player()
         local owner = data:byte(9) + data:byte(10) * 256 + data:byte(11) * 65536 + data:byte(12) * 16777216
@@ -1995,10 +2018,16 @@ windower.register_event('zone change', function(new_id, old_id)
     state.zone_push_until, state.zone_push = nil, nil
     if settings.pause_on_zone and was_running and party.followed_through(new_id, old_id, pushed, ran_after) then
         -- 1.10.0: walked through a zone line after the leader: keep following, like a real party (farming stops)
-        if settings.modules.farm then settings.modules.farm = false store.save(settings) end
+        settings.enabled, settings.modules.farm = true, false      -- (ending the farm run above switched it off too)
+        store.save(settings)
         local how = (mirror.recent and mirror.recent(60)) and 'the warp' or 'the zone line'
         state.leader_warp = nil
         log('Followed ' .. settings.leader .. ' through ' .. how .. ': still following (farming stopped)')
+    elseif settings.pause_on_zone and was_running and party.keep_zone() then
+        -- 1.14.0: "Stay on when zoning": zoned on its own (a warp, a Home Point, a KO...) - still on, following when he is near
+        settings.enabled, settings.modules.farm = true, false      -- (ending the farm run above switched it off too)
+        store.save(settings)
+        log('Changed zone: still on, following ' .. settings.leader .. ' (farming off)')
     elseif settings.pause_on_zone and was_running then
         settings.enabled = false
         settings.modules.farm = false
@@ -2008,7 +2037,7 @@ windower.register_event('zone change', function(new_id, old_id)
 end)
 
 windower.register_event('ipc message', function(msg)
-    if msg:sub(1, 10) == 'vg_mirror|' then mirror.on_ipc(msg) return end
+    if msg:sub(1, 10) == 'vg_mirror|' or msg:sub(1, 9) == 'vg_click|' then mirror.on_ipc(msg) return end
     if msg:sub(1, 8) == 'vg_scan ' then scan.on_ipc(msg) return end
     local player = windower.ffxi.get_player()
     if not player then return end

@@ -34,3 +34,24 @@ func TestPageSortieOverlaySwitch(t *testing.T) {
 		}
 	}
 }
+
+// App 2.12.0 (addon 1.15.0, his request 2027-01-01): tick boxes for what followers copy, in Simple view too and per
+// character in the Assist box.
+func TestPageMirrorKinds(t *testing.T) {
+	b, _ := webFS.ReadFile("web/index.html")
+	page := string(b)
+	for _, want := range []string{
+		"Copy the leader's actions", "const MIRROR_KINDS", `["menus", "NPC menus"`, `["warps", "Warps"`, `["trades", "Trades"`,
+		`["buys", "Shop buys"`, `["walk", "Walk over to the NPC"`, "function mirrorKinds(r, prefix)", "r.mirror_copy",
+		`mirrorKinds(r, "__all ")`, `mirrorKinds(p.config.react, "")`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page has no %q", want)
+		}
+	}
+	simple := page[strings.Index(page, `data-view="simple"`):]
+	simple = simple[:strings.Index(simple, `data-view="full"`)]
+	if !strings.Contains(simple, "${mirrorBox(p)}") {
+		t.Errorf("the Copy box is not in Simple view")
+	}
+}

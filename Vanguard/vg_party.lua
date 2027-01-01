@@ -235,7 +235,7 @@ function party.warp_wait(player, me, zone)
     -- (the leader's spot seen after the warp is near again: follow as usual)
     if lp and (lp.t or 0) > lw.at and lp.zone == zone and dist2(me, lp.x, lp.y) < party.WARP_JUMP then state.leader_warp = nil return false end
     local mir = package.loaded.vg_mirror
-    local mirroring = S.mirror and S.mirror.on
+    local mirroring = mir and mir.active and mir.active()
     if not lw.told then
         lw.told = true
         h.log(mirroring and (S.leader .. ' used a warp: taking the same one (menu mirroring)')
@@ -272,6 +272,8 @@ function party.movement(player, me)
             return true
         end
         local p, at_end = trail_target(me, zone)
+        -- (1.14.0: still on after a warp or a KO somewhere else: an old path of his far from here isn't the way to him)
+        if p and dist2(me, p.x, p.y) > party.WARP_JUMP then p = nil end
         if p and not at_end then h.run_toward(me, p) return true end
         if p and at_end and not state.zone_push_until then
             local c = state.crumbs
@@ -308,6 +310,13 @@ function party.movement(player, me)
     end
     local x, y = party.spot(l.x, l.y, l.facing, slot(player), S.follow.formation, S.follow.distance)
     return go(me, x, y, 1)
+end
+
+-- "Stay on when zoning" (1.14.0, follow.keep_zone): this character follows somebody, so a zone change doesn't stop it
+function party.keep_zone()
+    if S.follow.keep_zone == false or (S.leader or '') == '' or not (S.modules and S.modules.follow) then return false end
+    local me = windower.ffxi.get_player()
+    return not (me and me.name:lower() == S.leader:lower())
 end
 
 -- 1.10.0 (his "follow the leader through zone lines"): this zone change was walking after the leader through a zone

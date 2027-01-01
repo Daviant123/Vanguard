@@ -199,6 +199,13 @@ local function text_entries(t, names)
     return out
 end
 
+-- what a follower copies (vg_mirror 1.15.0): the ticked kinds, e.g. 'menus,warps,walk'
+local function mirror_copy(settings)
+    local m, on = settings.mirror or {}, {}
+    for _, k in ipairs({ 'menus', 'warps', 'trades', 'buys', 'walk' }) do if m[k] == true then on[#on + 1] = k end end
+    return table.concat(on, ',')
+end
+
 function menu.config(settings)
     return {
         buffs = util.split(settings.buffs.list, ','),
@@ -230,7 +237,9 @@ function menu.config(settings)
                   geo_enemy_of = type(settings.geo.enemy_of) == 'string' and settings.geo.enemy_of or '',
                   songs_call = type(settings.songs.call) == 'string' and settings.songs.call or '',
                   -- 1.5.0 (Control 2.3.0): menu mirroring, the Geo bubble shift, the widescan watch list
-                  mirror_on = (settings.mirror or {}).on == true, geo_shift = tonumber(settings.geo.shift) or 0,
+                  mirror_on = (settings.mirror or {}).on == true, mirror_follow = (settings.mirror or {}).follow ~= false,
+                  -- 1.15.0: what is copied, one short text (the profile message is near its 8000-byte limit)
+                  mirror_copy = mirror_copy(settings), geo_shift = tonumber(settings.geo.shift) or 0,
                   geo_shift_to = settings.geo.shift_to == 'leader' and 'leader' or 'mob',
                   scan_watch = type((settings.scan or {}).watch) == 'string' and settings.scan.watch or '',
                   sortie_map = (settings.sortie_map or {}).on ~= false,      -- the Sortie overlay (1.5.1)
@@ -328,6 +337,7 @@ function menu.extra(settings)
         farm_claim = settings.farm.claim, farm_range = settings.farm.range, farm_height = settings.farm.height,
         farm_pull = settings.farm.pull_cmd, farm_loop = settings.farm.loop, farm_aggro = settings.farm.aggro_first,
         farm_route = #util.split(settings.farm.route or '', ';'),
+        follow_keep_zone = settings.follow.keep_zone ~= false,
         rest_hp_low = settings.rest.hp_low, rest_mp_low = settings.rest.mp_low,
         ws_tp = settings.ws.tp, ws_mp_low = settings.ws.mp_low, ws_mp_high = settings.ws.mp_high, ws_mp_min = settings.ws.mp_min, ws_mp_max = settings.ws.mp_max, farm_ws_use = settings.farm.ws_use,
         ws_am = settings.ws.am, ws_am_ws = settings.ws.am_ws, ws_finish = settings.ws.finish, ws_finish_at = settings.ws.finish_at, ws_finish_trial_only = settings.ws.finish_trial_only, ws_finish_learned = require('vg_finish').learned_list(), ws_finish_save = settings.ws.finish_save,

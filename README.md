@@ -147,6 +147,15 @@ These are on by default and survive presets:
 - **Trail & zone follow.** When an alt falls behind, it follows the path you actually walked (around corners instead
   of into the wall), and when you zone it runs the rest of your path and through the zone line after you.
   `//vg set follow.trail false` for straight-line following.
+- **Stays on across zones (1.14.0).** A character that follows someone stays on after any zone change; only farming
+  stops. Assist box: "Stay on when changing zones", or `//vg set follow.keep_zone false`.
+- **Quiet in towns (1.15.1).** In the cities, the Mog House and other towns (where pets aren't allowed) only raise,
+  cures and removing ailments run: no buffs, songs, rolls, abilities or trusts. `//vg set town.quiet false` to undo.
+- **Copies the leader's clicks (1.14.0).** Talk to an NPC, Home Point or device on the leader and the followers walk to
+  it and make the same menu choices. On by default, and it sends packets for this; `//vg mirror follow off` turns it
+  off. **Choose what is copied (1.15.0):** the Team tab's "Copy the leader's actions" box (everyone) or the Assist box
+  (one character): NPC menus, Warps (Home Points, Survival Guides, Waypoints), Trades, Shop buys, Walk over to the NPC.
+  Trades and shop buys are off by default (they use up items and gil). In game: `//vg mirror menus|warps|trades|buys|walk on|off`.
 - **Faster following (1.2.0).** Walking and steering (following, formation, trail, camp, closing in on the mob) is
   checked 10 times a second; spells, abilities and weapon skills are still decided 4 times a second. Your main sends
   its position 10 times a second while it walks. Off by default: `//vg set follow.move_tick 0.1` to try it
@@ -644,8 +653,8 @@ Newer changes are in CHANGELOG.md; the sections above also say which version add
 
 ### New in 1.5.0
 
-- Menu mirror (off by default): NPC menus, trades and shop buys on one character are copied by the others
-  (`//vg mirror on`, or the app's Team tab for everyone).
+- Menu mirror (off by default): clicks on one character are copied by the others with it on, following the same
+  "what is copied" tick boxes (`//vg mirror on`, or the app's Team tab for everyone).
 - Widescan: track a monster in widescan and every character knows where it is (`//vg scan`).
 - Geo bubble placement (off by default): party bubbles land a few yalms toward the mob or the leader
   (`//vg set geo.shift 3`).

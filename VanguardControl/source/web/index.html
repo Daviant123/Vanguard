@@ -423,7 +423,10 @@ function assistBox(s, p) {
     <div class="checks" ${farming || fpaused ? 'style="opacity:.55"' : ""}>
       ${chk(`Attack whatever ${who} attacks`, on, "assist on", "assist off", "Targets the same monster with /assist and attacks it. Off: this character never starts a fight by itself.")}
       ${chk(`Follow ${who}`, !!mods.follow, "follow on", "follow off", "Stay close to that character between fights.")}
+      ${mods.follow && x.follow_keep_zone != null ? chk("Stay on when changing zones", !!x.follow_keep_zone, "set follow.keep_zone true", "set follow.keep_zone false", `After any zone change (zone line, Home Point, warp) this character stays on and keeps following and assisting ${who}. Farming still stops. Off: a zone change stops the bot unless it went through right behind ${who}.`) : ""}
+      ${mods.follow && ((p.config || {}).react || {}).mirror_follow != null ? chk(`Copy what ${who} clicks (NPCs, menus, warps...)`, !!p.config.react.mirror_follow, "mirror follow on", "mirror follow off", `Click an NPC, Home Point or device once on ${who}: this character walks to it and makes the same menu choices. What is copied: the tick boxes below (or the Team tab's box for everyone). Uses packets for this only.`) : ""}
     </div>
+    ${mods.follow && ((p.config || {}).react || {}).mirror_follow && p.config.react.mirror_copy != null ? `<div class="checks" style="margin:2px 0 0 22px">${mirrorKinds(p.config.react, "")}</div>` : ""}
     ${mods.follow ? `<div style="max-width:340px;margin-top:4px" title="How far ${esc(who)} can get away before this character starts to follow (follow.distance). Small: sticks close. Big: stays put until ${esc(who)} is that far off.">
       ${slider(`Start following when ${who} is this far away`, "follow.distance", Number(x.follow_distance ?? 2.5), 1, 20, 0.5, " yalms")}</div>` : ""}
     ${on ? `<div class="row" style="flex-wrap:wrap;gap:6px 14px;align-items:flex-end;margin-top:6px">
@@ -1071,6 +1074,7 @@ function teamTab(c, p) {
   if (viewMode === "simple") return `<div class="stack" data-view="simple">
     ${basicsBox(c, p)}
     ${partyMove}
+    ${mirrorBox(p)}
     ${sortieBox()}
     ${foeBox()}
     ${boardBox()}
@@ -1344,13 +1348,37 @@ function scanBox() {
   return `<div class="box"><h3>Widescan</h3>${rows.join("")}<div class="hint">Track a monster in widescan on any character and everyone knows where it is. In game: //vg scan.</div></div>`;
 }
 // Menu mirroring (2.3.0, addon 1.5.0): one switch for everyone (config.react.mirror_on per character)
+// Copy the leader's actions (2.12.0, addon 1.15.0, his request 2027-01-01: "create several appropriate options for me to
+// click what actions should be copied from the character they are following"): what is copied, one tick box each.
+// config.react.mirror_copy = the ticked kinds ("menus,warps,walk"); prefix "__all " = every character, "" = this one.
+const MIRROR_KINDS = [
+  ["menus", "NPC menus", "Talk to the same NPC and pick the same options: quests, Moogles, ???, doors with a menu, Unity, key items."],
+  ["warps", "Warps", "Home Points, Survival Guides, Waypoints, Proto-Waypoints, Veridical Confluxes, Eschan Portals: they go where the leader goes."],
+  ["trades", "Trades", "The same items (or gil) traded to the same NPC: seals, quest items, pop items. Only a character that has them. Uses up items."],
+  ["buys", "Shop buys", "The same item bought from the same NPC shop. Spends gil."],
+  ["walk", "Walk over to the NPC", "A character up to 60 yalms away runs to the NPC first. Off: only characters already standing next to it copy."],
+];
+function mirrorKinds(r, prefix) {
+  if (!r || r.mirror_copy == null) return "";
+  const on = new Set(String(r.mirror_copy).split(",").filter(Boolean));
+  return MIRROR_KINDS.map(([k, label, tip]) => chk(label + (prefix ? " (everyone)" : ""), on.has(k), `${prefix}mirror ${k} on`, `${prefix}mirror ${k} off`, tip)).join("");
+}
 function mirrorBox(p) {
   const r = (p.config || {}).react;
   if (!r || r.mirror_on == null) return "";
-  return `<div class="box"><h3>Menu mirror</h3><div class="checks">
-    ${chk("Copy NPC menus, trades and shop buys to the other characters (everyone)", !!r.mirror_on, "__all mirror on", "__all mirror off",
-      "Talk to an NPC, pick menu options, trade or buy on one character and every character with this on does the same with the same NPC, if they stand within 6' of it and are idle. A different menu on one of them stops it there. Uses packets for this only (you allowed it). Default: off.")}
-  </div></div>`;
+  const L = leaderName(), copying = r.mirror_follow || r.mirror_on;
+  return `<div class="box"><h3>Copy the leader's actions</h3>
+    <div class="hint">Click an NPC on ${esc(L || "the leader")} and the characters following it do the same: walk over, talk and pick the
+      same options. Tick what they copy. Uses packets for this only (you allowed it).</div>
+    <div class="checks">
+    ${r.mirror_follow == null ? "" : chk("Followers copy what their leader clicks (everyone)", !!r.mirror_follow, "__all mirror follow on", "__all mirror follow off",
+      "On: every character whose Follow is on copies the character it follows. Default: on.")}
+    </div>
+    ${copying && r.mirror_copy != null ? `<div style="margin:6px 0 2px"><b>What they copy</b></div><div class="checks">${mirrorKinds(r, "__all ")}</div>` : ""}
+    <div class="checks" style="margin-top:6px">
+    ${chk("Also copy between characters that don't follow anyone (everyone)", !!r.mirror_on, "__all mirror on", "__all mirror off",
+      "The older menu mirror: whatever you click on any character with this on, the others with it on copy (if they stand within 6' or can walk there, and are idle). A different menu on one of them stops it there. Default: off.")}
+    </div></div>`;
 }
 // Danger awareness (2.9.0, addon 1.12.0): switches for everyone (config.react.danger_*)
 function dangerBox(p) {
@@ -3211,7 +3239,7 @@ function farmTab(c, p) {
         ${chk("...but first, when only 3 spaces are left, ask Steward to tidy the bags", !!x.farm_make_room, "set farm.make_room true", "set farm.make_room false")}
         ${chk("Ring when Abyssea time is running out", x.farm_time_alert !== false, "set farm.time_alert true", "set farm.time_alert false")}
         ${chk("A Magian trial I'm farming for is done", x.farm_stop_trial !== false, "set farm.stop_trial true", "set farm.stop_trial false")}
-        ${chk("Stop the bot when I change zone", x.pause_on_zone !== false, "set pause_on_zone true", "set pause_on_zone false")}
+        ${chk("Stop the bot when I change zone", x.pause_on_zone !== false, "set pause_on_zone true", "set pause_on_zone false", "A character that follows someone with \"Stay on when changing zones\" ticked (Combat tab, Assist box) stays on; only its farming stops.")}
         ${chk("Stop the bot when I change job", x.stop_on_job !== false, "set stop_on_job true", "set stop_on_job false")}
         ${x.pause_on_zone === false ? chk("Sent out of the zone? Farm again when I come back (within 15 minutes)", !!x.farm_rezone, "set farm.rezone true", "set farm.rezone false") : ""}
         <label class="field">After ${sel("set farm.stop_kills ", [{v: 0, l: "no limit"}].concat(nums([10, 25, 50, 100, 200, 500], " kills")), x.farm_stop_kills ?? 0)}</label>
