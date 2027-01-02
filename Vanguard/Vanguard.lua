@@ -1,6 +1,6 @@
 _addon.name = 'Vanguard'
 _addon.author = 'Daviant'
-_addon.version = '1.19.3'
+_addon.version = '1.19.4'
 _addon.commands = {'vanguard', 'vg'}
 
 --[[
@@ -87,6 +87,7 @@ local quick = require('vg_quick')
 ------------------------------------------------------------------------
 local defaults = {
     enabled = false,
+    chat = 'normal',      -- 1.19.4: what reaches the game chat: all | normal (no running-status lines) | quiet (problems only)
     autostart = false,
     resume_until = 0,       -- set when unloaded while running: a reload within 90 s carries on
     hotkeys = '',            -- quick-button hotkeys bound in this game window (vg_quick, set from the app)       -- start by itself when Vanguard loads (login / reload); off = wait for Start
@@ -497,8 +498,27 @@ local state = {
 
 local function now() return os.clock() end
 
+-- 1.19.4 (QoL audit 2027-01-02: CharB put 2,903 lines in her game chat in a day): what reaches the game chat
+-- (settings.chat). 'normal' (default) leaves out the running-status lines that say nothing to act on; 'quiet' shows only
+-- warnings and problems; 'all' shows everything. The log file and the app's log always get every line.
+local CHAT_NOISE = { '^waiting: ', '^Stuck: going around it', '^Engage time: ', '^Learned a way round',
+    '^Taking the learned way round', 'took the buff off %- no dispel needed', '^Resting %(HP', '^Seek: taking on ',
+    '^Following .- again$', '^Presto before ', '^Building Flourish ' }
+local CHAT_IMPORTANT = { "can't", 'cannot', "isn't", "didn't", "doesn't", "won't", 'not ', 'no ', 'stopped', 'stopping',
+    'Stuck', ' KO', 'dead', 'died', 'alert', 'needs', 'error', 'refuse', 'too long', 'too far', 'ready %(', 'enabled',
+    'disabled', 'leader', 'Reloading', 'warn', '!', 'low', 'out of', 'keeps coming back', 'turn away', 'gaze', 'Farming',
+    'Camp', 'Hold', 'Retreat', 'warp', 'skipp', 'Skipp', 'Profile', 'saved', 'on$', 'off$', 'update' }
+local chat_reply_at = -100            -- (a //vg command just typed: its answer always shows)
+local function to_chat(msg)
+    local lvl = settings and settings.chat or 'normal'
+    if lvl == 'all' or os.clock() - chat_reply_at < 0.3 then return true end
+    for _, p in ipairs(CHAT_NOISE) do if msg:find(p) then return false end end
+    if lvl ~= 'quiet' then return true end
+    for _, p in ipairs(CHAT_IMPORTANT) do if msg:find(p) then return true end end
+    return false
+end
 local function log(msg)
-    windower.add_to_chat(207, '[Vanguard] ' .. msg)
+    if to_chat(msg) then windower.add_to_chat(207, '[Vanguard] ' .. msg) end
     bridge.log(msg)
     vlog.line(msg)
     state.did = { t = msg, at = now() }        -- (the app's "doing now" line, 1.11.0)
@@ -2284,6 +2304,10 @@ local help = [[Vanguard commands (//vg ...):
   report                            combat report: skillchains, bursts, dispels landed/tried, resists
   enfeebler on|off|count N|mobs <a,b>|pull on|off|stay on|off   keep up to N mobs enfeebled (off by default)
   warp                              warp home (Warp spell, Instant Warp or Warp Ring)
+  si [name]                         Sneak + Invisible on the party with Accession (this character or <name>)
+  formation spread|line|off         how followers stand behind the leader
+  mirror unlock | mirror hide on|off   close a stuck copied menu | hide copied menus on followers
+  chat all|normal|quiet             Vanguard lines in the game chat (the log file gets every line)
   rolls melee|magic|accuracy|...    Corsair roll set (leader: sent to the Corsair)
   pianissimo <song> > <name>|clear  Bard single-target songs
   chain <skillchain>|off            Scholar Immanence skillchains (liquefaction, fusion, ...)
@@ -2296,6 +2320,7 @@ local help = [[Vanguard commands (//vg ...):
   to <name> <command>               run a vg command on one character]]
 
 windower.register_event('addon command', function(cmd, ...)
+    chat_reply_at = os.clock()
     cmd = cmd and cmd:lower() or 'help'
     local args = {...}
     local rest = table.concat(args, ' ')
@@ -2306,6 +2331,11 @@ windower.register_event('addon command', function(cmd, ...)
         log(settings.enabled and 'enabled' or 'disabled')
     elseif cmd == 'toggle' then
         windower.send_command('vg ' .. (settings.enabled and 'off' or 'on'))
+    elseif cmd == 'chat' then
+        -- //vg chat all|normal|quiet (1.19.4): what reaches the game chat (the log file and the app get everything)
+        local v = (args[1] or ''):lower()
+        if v == 'all' or v == 'normal' or v == 'quiet' then settings.chat = v store.save(settings) end
+        log('Chat: ' .. (settings.chat or 'normal') .. ' (//vg chat all|normal|quiet)')
     elseif cmd == 'sneakinvis' or cmd == 'si' then
         -- //vg sneakinvis [name] (short: //vg si): Sneak + Invisible on the party with Accession (this character, or that one)
         local p = windower.ffxi.get_player()
@@ -3088,3 +3118,4 @@ end)
 -- Expose for the bridge (state snapshots).
 _G.vanguard_settings = function() return settings end
 _G.vanguard_state = function() return state end      -- (tests)
+_G.vanguard_log = function(m) log(m) end             -- (tests: the chat level)

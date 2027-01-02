@@ -268,7 +268,7 @@ function menu.extra(settings)
     table.sort(setups)
     local m, c = settings.mages or {}, settings.cor or {}
     return {
-        alts = settings.alts, formation = settings.follow.formation, trail = settings.follow.trail,
+        alts = settings.alts, formation = settings.follow.formation, trail = settings.follow.trail, chat = settings.chat or 'normal',
         accept = settings.party and settings.party.accept, keys = settings.keys,
         away = settings.away and settings.away.minutes, gear_auto = settings.gear and settings.gear.auto,
         food = settings.upkeep and settings.upkeep.food, reraise = settings.upkeep and settings.upkeep.reraise,

@@ -1089,6 +1089,7 @@ function teamTab(c, p) {
         <button class="stop ${anyRetreat ? "on" : ""}" onclick="move('${anyRetreat ? "come" : "retreat"}')" title="${anyRetreat ? "Retreating: click to follow again" : "Stop fighting and come back to the leader"}">${anyRetreat ? "Stop retreating" : "Retreat"}</button></div>
         <div class="row" style="margin-top:6px"><label class="field">Formation (everyone) ${sel("__all formation ", [{v: "spread", l: "Spread behind the leader"}, {v: "line", l: "Single file"}, {v: "off", l: "Plain follow"}], x.formation || "spread")}</label></div>
       </div>
+      ${x.chat == null ? "" : `<div class="box"><h3>Game chat</h3><div class="row"><label class="field" title="What Vanguard writes in each character's game chat. The log file and this app's Game chat / log always get every line. Normal (the default) leaves out running-status lines such as waiting, going round things and engage times. Quiet: only warnings and problems. The answer to a //vg command you type always shows.">Vanguard lines in the game chat (everyone) ${sel("__all chat ", [{v: "normal", l: "Normal (no running-status lines)"}, {v: "quiet", l: "Quiet (problems only)"}, {v: "all", l: "Everything"}], x.chat)}</label></div></div>`}
     </div>`;
   // Simple view: only the basics a new player needs (on/off, leader and follow, role, farming start/stop), Party and
   // Movement, and the boxes that only show up when they matter (Sortie, Enemy, the party board). Full view: everything.

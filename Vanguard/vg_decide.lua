@@ -511,6 +511,7 @@ local function do_rest(player)
     if not settings.modules.rest then return false end
     local v, r = player.vitals, settings.rest
     if player.status == 33 then
+        state.rest_fails = 0                                        -- (it sat down: the /heal worked)
         -- Stand up when recovered (MP check only for jobs with MP).
         local mp_ok = (v.max_mp or 0) == 0 or v.mpp >= r.mp_high
         if v.hpp >= r.hp_high and mp_ok then
@@ -523,7 +524,20 @@ local function do_rest(player)
     end
     if player.status ~= 0 or party_engaged(player) or state.running or under_attack(player) then return false end
     local low_mp = (v.max_mp or 0) > 0 and v.mpp < r.mp_low
+    -- 1.19.4 (QoL audit 2027-01-02: "Resting (HP 86%, MP 15%)" every 6 s for a minute - /heal sent again and again and
+    -- it never sat down): two tries that didn't take, and it leaves resting alone for a minute (says so once)
+    if (state.rest_hold_until or 0) > now() then return false end
     if (v.hpp < r.hp_low or low_mp) and not recently('rest', 6) then
+        if state.rest_sent_at and now() - state.rest_sent_at < 12 then
+            state.rest_fails = (state.rest_fails or 0) + 1
+            if state.rest_fails >= 2 then
+                state.rest_fails, state.rest_sent_at, state.resting = 0, nil, false
+                state.rest_hold_until = now() + 60
+                log("Can't rest here right now (it didn't sit down): trying again in a minute")
+                return false
+            end
+        end
+        state.rest_sent_at = now()
         mark('rest')
         windower.send_command('input /heal on')
         state.resting = true

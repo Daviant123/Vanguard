@@ -101,6 +101,17 @@ func TestPageDodgeDamage(t *testing.T) {
 	}
 }
 
+// App 2.13.0 (addon 1.19.4): the Team tab's "Game chat" box (how many Vanguard lines reach the game chat).
+func TestPageChatLevel(t *testing.T) {
+	b, _ := webFS.ReadFile("web/index.html")
+	page := string(b)
+	for _, want := range []string{"x.chat == null", `sel("__all chat "`, `{v: "quiet", l: "Quiet (problems only)"}`, "Vanguard lines in the game chat (everyone)"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page has no %q", want)
+		}
+	}
+}
+
 // App 2.13.0: the settings search box at the top.
 func TestPageSettingsSearch(t *testing.T) {
 	b, _ := webFS.ReadFile("web/index.html")
