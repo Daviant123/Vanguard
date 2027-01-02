@@ -17,6 +17,7 @@ Vanguard: gear modes, getting unstuck, and not running unattended (round 8, 2026
 ]]
 
 local safety = {}
+local util = require('vg_util')
 local S, state, h
 
 local function clock() return os.clock() end
@@ -205,11 +206,46 @@ function safety.watch(player)
     end
     local plan = DETOUR[watch.tries]
     local side = watch.side * plan[3]
-    local a = math.rad(plan[1]) * side
     local wd = watch.d or d
-    local c, s = math.cos(a), math.sin(a)
-    state.unstick = { wd[1] * c - wd[2] * s, wd[1] * s + wd[2] * c }        -- the way we were going, turned by a
-    state.unstick_until = clock() + plan[2]
+    -- 1.19.0 (his report 2027-01-01: "constantly trying to fan out or run away which causes aggro"; Temenos: 30+
+    -- detours a run, up to 12 s sideways): the way round isn't walked near a monster that isn't in the fight - the
+    -- other side then, or only as far as it is clear; neither side clear: stand (REST) instead. Fighting (engaged) with
+    -- the mob close (under 8'), a try is at most 2 s: what's in the way is the mob or the party, not a wall.
+    local secs = plan[2]
+    local bt0 = windower.ffxi.get_mob_by_target('bt')
+    if player and player.status == 1 and bt0 and bt0.x and math.sqrt((bt0.x - me.x) ^ 2 + (bt0.y - me.y) ^ 2) < 8 then
+        secs = math.min(secs, 2)
+    end
+    local function way(sd)
+        local a = math.rad(plan[1]) * sd
+        local c, s = math.cos(a), math.sin(a)
+        return { wd[1] * c - wd[2] * s, wd[1] * s + wd[2] * c }
+    end
+    local function clear_for(v)                          -- seconds of that way before it comes near a monster
+        local bt = windower.ffxi.get_mob_by_target('bt')
+        local skip = { [bt and bt.id or false] = true, [state.walk_goal or false] = true }   -- (the mob fought / walked to)
+        for t = 0.5, secs, 0.5 do
+            if util.aggro_risk(me.x + v[1] * 5 * t, me.y + v[2] * 5 * t, util.AGGRO_R, skip) then return t - 0.5 end
+        end
+        return secs
+    end
+    local v = way(side)
+    local ok_t = clear_for(v)
+    if ok_t < secs then
+        local v2 = way(-side)
+        local ok2 = clear_for(v2)
+        if ok2 > ok_t then side, v, ok_t = -side, v2, ok2 end
+    end
+    if ok_t < 0.5 then
+        if not h.recently('stuck_mobs', 20) then h.mark('stuck_mobs') h.log('Stuck, but going round would bring monsters: standing a moment') end
+        watch.rest_until = clock() + 3
+        watch.x = nil
+        state.unstick_until = nil
+        h.stop_running()
+        return
+    end
+    state.unstick = v                                                    -- the way we were going, turned
+    state.unstick_until = clock() + ok_t
     watch.last_side = side
     if plan[1] < 90 then watch.dx, watch.dy, watch.dt0 = me.x, me.y, clock() else watch.dx = nil end   -- (ends when clear)
     h.log(watch.tries == 1 and 'Stuck: going around it' or ('Stuck: going around it (try %d)'):format(watch.tries))

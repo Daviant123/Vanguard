@@ -214,7 +214,10 @@ end
 local function do_ws(player)
     -- (AutoSkillchain picked in EasyFarm's Battles works like its Weaponskill list: without the Job tab's weapon skill)
     local chain_farm = settings.modules.farm and wschain.mode_on()
-    if not (settings.modules.ws or chain_farm) or player.status ~= 1 or amnesia(player) then return false end
+    -- (1.17.1, his question 2027-01-01: "why didnt dav do the skill chain that was here" - the Weapon skill box on
+    -- "None" switched weapon skills off, chain and all. A chain with no single weapon skill picked is meant to run.)
+    local chain_only = settings.ws.name == '' and #wschain.list() > 0
+    if not (settings.modules.ws or chain_farm or chain_only) or player.status ~= 1 or amnesia(player) then return false end
     local t = windower.ffxi.get_mob_by_target('t')
     -- a reactive skillchain follow-up (vg_scfollow) is waiting for its moment on this mob: it owns the TP until it's used
     -- or its window runs out - ahead of the finisher, Aftermath, battle lists, wschain and the normal weapon skill
@@ -384,6 +387,13 @@ local function do_geo(player)
         if try_cast(settings.geo.indi, '<me>', mine and ('indi: ' .. mine .. ' -> ' .. settings.geo.indi) or 'indi', player) then return true end
     end
     -- Geo: keep a luopan out.
+    -- 1.19.1 (his request 2027-01-01: "give me the option to designate the time before a new luopan is used"):
+    -- geo.new_delay seconds after the luopan is gone (died, wore off, Full Circle) before the next one goes down
+    local nd = tonumber(settings.geo.new_delay) or 0
+    if nd > 0 and state.geo_gone_at and now() - state.geo_gone_at < nd then
+        state.geo_wait_reason = ('next luopan in %d s'):format(math.ceil(nd - (now() - state.geo_gone_at)))
+        return false
+    end
     if settings.geo.geo ~= '' and not windower.ffxi.get_mob_by_target('pet') then
         local tgt = support.geo_place(player, util.spell(settings.geo.geo))
         local foe = tgt == 'bt' and enemy_of(settings.geo.enemy_of)

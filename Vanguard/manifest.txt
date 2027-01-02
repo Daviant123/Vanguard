@@ -42,6 +42,7 @@ vg_share.lua
 vg_sortie.lua
 vg_sortiemap.lua
 vg_stats.lua
+vg_stealth.lua
 vg_store.lua
 vg_strat.lua
 vg_support.lua

@@ -160,6 +160,9 @@ These are on by default and survive presets:
   (one character): NPC menus, Warps (Home Points, Survival Guides, Waypoints), Trades, Shop buys, Walk over to the NPC.
   Trades and shop buys are off by default (they use up items and gil). In game: `//vg mirror menus|warps|trades|buys|walk on|off`.
   Stuck in a copied menu (no portals, spells refused)? It closes by itself now; or `//vg mirror unlock` / the Copy box's Unlock button.
+  Followers show the menu they copy (so Escape always closes a stuck one); `//vg mirror hide on` hides it again.
+- **Sneak + Invisible for the whole party**: the [Sneak + Invisible party] button under the alts box (click "by <name>"
+  to pick who casts; needs Scholar main or sub and 2 stratagem charges). In game: `//vg si [name]`.
 - **Faster following (1.2.0).** Walking and steering (following, formation, trail, camp, closing in on the mob) is
   checked 10 times a second; spells, abilities and weapon skills are still decided 4 times a second. Your main sends
   its position 10 times a second while it walks. Off by default: `//vg set follow.move_tick 0.1` to try it

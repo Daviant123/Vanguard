@@ -66,6 +66,16 @@ end
 function mirror.on() return S.mirror and S.mirror.on == true end
 
 -- which kinds of click this character copies (1.15.0)
+-- (1.16.4, his report 2027-01-01 evening: "again vanguard CharB is stuck in a menu due to the vanguard"): hiding the
+-- copied menu was what made a stuck one invisible and unclosable. Now the follower SEES its copied menu (mirror.hide off,
+-- the default): the injected choices still make it, the server's release closes it as usual, and if anything stalls it
+-- is right there to close with Escape. //vg mirror hide on brings the hidden way back.
+local function hiding() return S.mirror and S.mirror.hide == true end
+-- each step in the log file (not the chat), to see what happened next time
+local function note(fmt, ...)
+    local vl = package.loaded.vg_log
+    if vl and vl.line then pcall(vl.line, 'Menu mirror: ' .. fmt:format(...)) end
+end
 local KINDS = { 'menus', 'warps', 'trades', 'buys', 'walk' }
 mirror.KINDS = KINDS
 local function allowed(kind) return S.mirror and S.mirror[kind] == true end
@@ -151,7 +161,9 @@ function mirror.outgoing(id, data, injected)
         queue, expect, expect_until, stop_at = {}, nil, -100, clock()
         local e = ev or last_ev
         ev, last_ev = nil, nil
-        if e then
+        note('you clicked yourself (%s)', id == 0x036 and 'trade' or 'talk')
+        -- (menus shown - the default: the copied menu is on the screen, the game handles it; nothing held back)
+        if e and hiding() then
             windower.packets.inject_outgoing(0x05B, cancel_packet(e))
             local mine = patch(data, 0, string.rep('\0', 4))
             coroutine.schedule(function() windower.packets.inject_outgoing(id, mine) end, 1)
@@ -204,7 +216,11 @@ end
 -- Returns true to hide the window from this game: only the one our own copied talk / trade opened.
 -- (0x03E buy / sell window, 0x04C auction counter: nothing to copy there, and it would block the alt's screen)
 function mirror.incoming(id, data)
-    if id == 0x052 then released_at = clock() return end             -- (the server finished a menu step)
+    if id == 0x052 then
+        if busy or last_ev then note('the server released the menu (0x052, type %d)', data:byte(0x04 + 1) or -1) end
+        released_at = clock()
+        return
+    end
     if id == 0x00A then released_at, last_ev = clock(), nil return end  -- (zoned: no menu is open any more)
     if not busy or clock() > expect_until or own_click_at > last_step_at then return end
     local new
@@ -214,20 +230,27 @@ function mirror.incoming(id, data)
         new = { npc = u32(data, 0x04), index = u16(data, 0x08), zone = u16(data, 0x0A), menu = u16(data, 0x0C) }
     elseif id == 0x03C then
         shop = { at = clock() }
-        return true
-    elseif id == 0x03E or id == 0x04C then return true end
+        return hiding() or nil
+    elseif id == 0x03E or id == 0x04C then return hiding() or nil end
     if new and new.npc == expect then
         local m = windower.ffxi.get_mob_by_id(new.npc)
         new.name = m and m.name
         ev = new
         last_ev = { id = id, raw = data, npc = new.npc, index = new.index, zone = new.zone, menu = new.menu, name = new.name }
-        return true
+        note('%s opened menu %d (%s)', new.name or '?', new.menu or -1, hiding() and 'hidden' or 'shown')
+        return hiding() or nil
     end
 end
 
+local STEP = { [0x01A] = 'talk', [0x05B] = 'choice', [0x05C] = 'warp choice', [0x036] = 'trade', [0x083] = 'buy' }
 local function inject(id, data)
     data = patch(data, 0, string.rep('\0', 4))                     -- (the game fills in the header)
     last_step_at = clock()
+    if id == 0x05B and #data >= 0x14 then
+        note('sent %s: option %d, menu %d%s', STEP[id], u16(data, 0x08), u16(data, 0x12), data:byte(0x0E + 1) == 1 and ' (more to come)' or '')
+    else
+        note('sent %s', STEP[id] or ('0x%03X'):format(id))
+    end
     windower.packets.inject_outgoing(id, data)
 end
 
@@ -259,6 +282,11 @@ local function settle()
     if wait() or last_ev ~= e then last_ev = nil return end
     last_ev = nil
     expect, expect_until = nil, -100
+    note('no release after 2 Esc')
+    if not hiding() then      -- (it was on the screen all along)
+        h.log(("Menu mirror: %s's menu didn't close by itself: press Escape on this character"):format(e.name or 'the NPC'))
+        return
+    end
     if windower.packets.inject_incoming and e.raw then pcall(windower.packets.inject_incoming, e.id, e.raw) end
     h.log(("Menu mirror: %s's menu was still open on the server (that locks this character): it's on screen now, press Escape to close it")
         :format(e.name or 'the NPC'))
@@ -282,7 +310,8 @@ end
 
 local function idle_ok()
     local p = windower.ffxi.get_player()
-    return p and p.status == 0
+    -- (1.16.4: the copied menu on the screen makes the status "event" (4): that is our own copy going on, not a stop)
+    return p and (p.status == 0 or (p.status == 4 and busy and not hiding())) or false
 end
 local target_index                -- the index of the NPC this session talks to (the leader's)
 
@@ -511,6 +540,10 @@ function mirror.command(args)
     local b = (args[2] or ''):lower()
     if a == 'unlock' then
         unlock()
+    elseif a == 'hide' then
+        if b == 'on' or b == 'off' then S.mirror.hide = (b == 'on') h.save() end
+        h.log(S.mirror.hide and "Copied menus: hidden on the followers' screens (if one sticks: //vg mirror unlock)"
+            or "Copied menus: shown on the followers' screens (one that sticks: press Escape)")
     elseif LABEL[a] then
         if b == 'on' or b == 'off' then S.mirror[a] = (b == 'on') h.save() end
         h.log(('Copying %s: %s. Copied now: %s'):format(LABEL[a], S.mirror[a] and 'ON' or 'OFF', kinds_text()))
@@ -527,7 +560,7 @@ function mirror.command(args)
     else
         h.log(('Menu mirror is %s, following copies the leader %s. Copied: %s'):format(mirror.on() and 'ON' or 'OFF',
             S.mirror.follow ~= false and 'ON' or 'OFF', kinds_text()))
-        h.log('  //vg mirror menus|warps|trades|buys|walk on|off   (follow on|off, on|off, unlock)')
+        h.log('  //vg mirror menus|warps|trades|buys|walk on|off   (follow on|off, on|off, hide on|off, unlock)')
     end
 end
 
@@ -542,6 +575,7 @@ function mirror.init(settings, runtime_state, helpers)
         S.mirror.kinds = 1                         -- (saved with the next change; doing it again gives the same)
     end
     for _, k in ipairs(KINDS) do if type(S.mirror[k]) ~= 'boolean' then S.mirror[k] = (S.mirror[k] == 'true') end end
+    if type(S.mirror.hide) ~= 'boolean' then S.mirror.hide = (S.mirror.hide == 'true') end
     -- //vg off stops a mirror walk and drops what's queued (Vanguard.lua's own handler stops the run only once, and
     -- the walk would start it again 0.2 s later). Our own listener: Vanguard.lua stays untouched.
     windower.register_event('addon command', function(cmd)

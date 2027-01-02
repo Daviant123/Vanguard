@@ -329,7 +329,21 @@ function party.movement(player, me)
         if p and dist2(me, p.x, p.y) < d then h.run_toward(me, p) else h.run_toward(me, l) end
         return true
     end
-    local x, y = party.spot(l.x, l.y, l.facing, slot(player), S.follow.formation, S.follow.distance)
+    -- 1.19.0 (his report 2027-01-01: "the characters are constantly trying to fan out or run away which causes aggro"):
+    -- the spot behind the leader went round with his facing, so every turn he made (to a mob, a wall, the camera) sent
+    -- everyone running round him. Now "behind" is the way he last walked, and while he stands still a follower already
+    -- close (within follow.distance + 3) stays where it is.
+    local lt = state.lead_track
+    if not lt or lt.name ~= l.name then lt = { name = l.name, x = l.x, y = l.y, at = os.clock() } state.lead_track = lt end
+    local mdx, mdy = l.x - lt.x, l.y - lt.y
+    if mdx * mdx + mdy * mdy > 1.5 * 1.5 then
+        lt.heading = -(math.atan2 or math.atan)(mdy, mdx)          -- (the game's facing for that way)
+        lt.x, lt.y, lt.at = l.x, l.y, os.clock()
+    end
+    local still = os.clock() - lt.at > 1
+    local dl = dist2(me, l.x, l.y)
+    if still and dl <= S.follow.distance + 3 and dl >= 0.8 then h.stop_running() return true end
+    local x, y = party.spot(l.x, l.y, lt.heading or l.facing, slot(player), S.follow.formation, S.follow.distance)
     return go(me, x, y, 1)
 end
 

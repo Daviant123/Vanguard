@@ -1,6 +1,6 @@
 _addon.name = 'Vanguard'
 _addon.author = 'Daviant'
-_addon.version = '1.16.3'
+_addon.version = '1.19.2'
 _addon.commands = {'vanguard', 'vg'}
 
 --[[
@@ -69,6 +69,7 @@ local crash = require('vg_crash')
 local warp = require('vg_warp')
 local finish = require('vg_finish')
 local mirror = require('vg_mirror')        -- menu mirroring (1.5.0; packets allowed for it by him)
+local stealth = require('vg_stealth')      -- Sneak + Invisible on the party with Accession (1.17.0; the alts box button)
 local scan = require('vg_scan')            -- widescan NMs (1.5.0; read only)
 local sortiemap = require('vg_sortiemap')  -- the Sortie overlay (1.5.1; read only)
 local farm = require('vg_farm')
@@ -277,7 +278,7 @@ local defaults = {
     -- indi_engaged (1.3.0, audit 2.6): my own Indi only while the party fights (off = always, as before)
     -- enemy_of (1.4.0, Maru-gun audit 2.3; '' = off): an enemy Geo bubble goes on the mob this party member (the tank)
     -- is fighting - read from the game, no /assist needed - instead of my battle target
-    geo = { indi = '', geo = '', geo_target = 'bt', entrust = '', full_circle_range = 15, hate_first = true, cure_spread = true, party_mp = 40,
+    geo = { indi = '', geo = '', geo_target = 'bt', entrust = '', full_circle_range = 15, move = true, move_delay = 5, keep_boosted = true, new_delay = 0, hate_first = true, cure_spread = true, party_mp = 40,
             indi_engaged = false, enemy_of = '',
             -- shift (1.5.0; 0 = off): a party Geo bubble lands this many yalms (at most 8) from its target toward
             -- shift_to ('mob' = the battle target, 'leader'), so it covers the fighters while the Geomancer stays
@@ -286,7 +287,7 @@ local defaults = {
     -- menu mirroring (vg_mirror, 1.5.0): //vg mirror on|off; follow = a follower copies its leader's clicks (1.14.0);
     -- what is copied (1.15.0): menus, warps, trades, buys, walk (kinds = the 1.15.0 switches were set up)
     town = { quiet = true },   -- 1.15.1: in a town (no pets allowed there, or the Mog House) no buffs, songs, abilities or trusts
-    mirror = { on = false, follow = true, menus = true, warps = true, trades = false, buys = false, walk = true, kinds = 0 },
+    mirror = { on = false, follow = true, menus = true, warps = true, trades = false, buys = false, walk = true, kinds = 0, hide = false },
     danger = { on = true, gaze = true, dodge = true, stun = true, leader = false },   -- danger awareness (vg_danger, 1.12.0)
     -- widescan NMs (vg_scan, 1.5.0): watch '' = the Sortie bosses; say = also in chat (off since 1.5.3: SortiePlus's
     -- own widescan tracking made it spam)
@@ -800,6 +801,7 @@ local function run_toward(me, mob)
     -- walk Vanguard makes - farming, back to camp, follow, closing in, formation, travel - comes through here
     -- (the enfeebler's "stay put", enfeebler.stay, is the same: it casts from where it stands)
     if settings.farm.stay or (settings.enfeebler.on and settings.enfeebler.stay) then stop_running() return false end
+    state.walk_goal = type(mob) == 'table' and mob.id or nil          -- (1.19.0: a detour doesn't shy away from it)
     if casting() then stop_running() return false end                 -- (a spell / song in progress: stand still)
     if safety.resting() then stop_running() return false end          -- (1.7.6: no way round found - standing a moment)
     -- 1.7.1: going around something in the way (vg_safety's stuck detour): that way first, for every walk
@@ -1044,7 +1046,8 @@ party.init(settings, state, {
     log = log, recently = recently, mark = mark, run_toward = run_toward, stop_running = stop_running,
     party_engaged = decide.party_engaged, leader_mob = leader_mob, face = face,
 })
-hud.init(settings, state, { log = log })
+hud.init(settings, state, { log = log, save = function() store.save(settings) end })
+stealth.init(settings, state, { log = log })
 combat.init(settings, state, { log = log, recently = recently, mark = mark, leader_mob = leader_mob, wake = wake,
     mob_far_from_camp = party.mob_far_from_camp,
     face = face, try_cast = try_cast, farm_has_pull = function() return farm.has_pull() end })
@@ -1298,6 +1301,11 @@ local function tick()
     local player = windower.ffxi.get_player()
     if not player then state.tick_player = nil return end
     state.tick_player = player
+    if player.buffs and util.has_buff(player.buffs, 569) then state.blaze_up_at = now() end   -- (Blaze of Glory: vg_support)
+    if player.main_job == 'GEO' then                                  -- (when the luopan went: geo.new_delay, vg_decide)
+        if windower.ffxi.get_mob_by_target('pet') then state.geo_gone_at = nil
+        else state.geo_gone_at = state.geo_gone_at or now() end
+    end
     -- am I moving? (my own position, pass to pass: also when he walks the character himself)
     do
         local me = windower.ffxi.get_mob_by_target('me')
@@ -1309,6 +1317,7 @@ local function tick()
     end
     housekeeping(player)
     if not settings.enabled then return end
+    if stealth.running() then return end          -- (Sneak + Invisible with Accession going on: nothing else meanwhile)
     -- the Job tab's "Walk up to the mob" (assist.approach_mode): always / never, or back to what the role says
     do
         local am = settings.assist.approach_mode
@@ -1367,6 +1376,15 @@ local function tick()
         support.roll_walk_tick(player)
     end
     if gate(player) then return end
+    -- 1.18.1 (his request 2027-01-01: "if invisible is on while running, vanguard shouldnt drop the invisible"): with
+    -- Invisible up and nobody in the party fighting, it keeps following but casts, uses and summons nothing (a spell,
+    -- ability, item, trust or /attack takes Invisible off). It acts again once a fight starts or Invisible wears off.
+    if player.status == 0 and util.has_buff(player.buffs, 69) and not decide.party_engaged(player) then
+        if not state.invis_hold then state.invis_hold = true log('Invisible is on: no spells or abilities until a fight starts') end
+        alts.mount_sync(player)
+        return
+    end
+    state.invis_hold = nil
     if danger.act(player) then return end                           -- (a deadly move readied: Stun it, 1.12.0)
     if alts.mount_sync(player) then return end
     -- Retreat: stop fighting first (the movement step then brings us back).
@@ -1523,6 +1541,17 @@ windower.register_event('outgoing chunk', function(id, original, modified, injec
         local out = geo_shift(modified or original)
         if out then return out end
     end
+end)
+
+-- the alts box's Sneak + Invisible button (1.17.0): a click on it is ours, not the game's
+windower.register_event('mouse', function(mtype, x, y, delta, blocked)
+    if blocked then return false end
+    local ok, r = pcall(hud.mouse, mtype, x, y)
+    if not ok then
+        if not recently('hud_mouse_err', 30) then mark('hud_mouse_err') log('Alts box button error: ' .. tostring(r)) end
+        return false
+    end
+    return r or false
 end)
 
 windower.register_event('incoming chunk', function(id, data)
@@ -1878,7 +1907,11 @@ windower.register_event('action', function(act)
                     end
                 end
                 if spell.type == 'Geomancy' and spell.en:sub(1, 4) == 'Geo-' then          -- where the luopan went down
-                    state.geo_last = { name = spell.en, target = first and first.id, at = now() }
+                    local c = state.camp
+                    -- (blaze: put down with Blaze of Glory - the buff goes as the spell lands, so seen in the last 10 s)
+                    local blaze = util.has_buff(player.buffs, 569) or (state.blaze_up_at and now() - state.blaze_up_at < 10)
+                    state.geo_last = { name = spell.en, target = first and first.id, at = now(), blaze = blaze or nil,
+                                       camp = c and { x = c.x, y = c.y } or nil }     -- (where the camp was: 1.18.0)
                 end
                 if first and first_action and state.debuffs[first.id] then
                     local rec = state.debuffs[first.id][spell.en]
@@ -2257,6 +2290,10 @@ windower.register_event('addon command', function(cmd, ...)
         log(settings.enabled and 'enabled' or 'disabled')
     elseif cmd == 'toggle' then
         windower.send_command('vg ' .. (settings.enabled and 'off' or 'on'))
+    elseif cmd == 'sneakinvis' or cmd == 'si' then
+        -- //vg sneakinvis [name] (short: //vg si): Sneak + Invisible on the party with Accession (this character, or that one)
+        local p = windower.ffxi.get_player()
+        if p then stealth.command(p, args[1]) end
     elseif cmd == 'leader' then
         local was = settings.leader
         settings.leader = args[1] or ''
@@ -2583,6 +2620,7 @@ windower.register_event('addon command', function(cmd, ...)
         end
         state.wschain = nil
         local now_ws = wschain.list()
+        if #now_ws > 0 then settings.modules.ws = true end          -- (1.17.1: a chain set = weapon skills on)
         log('Weapon skill chain: ' .. (#now_ws > 0 and table.concat(now_ws, ' > ') .. (wschain.rep() and ' (repeat)' or '') or 'off'))
         store.save(settings)
         profiles.save_profile() profiles.send_profile()
@@ -2794,9 +2832,11 @@ windower.register_event('addon command', function(cmd, ...)
         if w then name = w.en end
         settings.ws.name = name
         if state.profile then state.profile.ws = name end
-        settings.modules.ws = name ~= ''
+        -- (1.17.1: "None" with a weapon skill chain set keeps weapon skills on - the chain is used)
+        local chained = #wschain.list() > 0
+        settings.modules.ws = name ~= '' or chained
         profiles.save_profile()
-        log('Weapon skill: ' .. (name ~= '' and name or 'off'))
+        log('Weapon skill: ' .. (name ~= '' and name or (chained and 'none (the weapon skill chain is used)' or 'off')))
         profiles.send_profile()
     elseif cmd == 'profile' then
         profiles.send_profile()

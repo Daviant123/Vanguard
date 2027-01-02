@@ -507,20 +507,36 @@ end
 -- used to be recalled only 15' from the fight, so after a mob died the next one 7-15' away sat outside the bubble the
 -- whole fight, and a bubble on a member who walked off was never moved (2026-10-18). Returns why, or nil.
 local REACH = 7                                                  -- 6' plus a little for the mob's size
-function support.luopan_off(player, pet, bt)
-    local last = state.geo_last
-    if not last or clock() - last.at < 8 then return nil end     -- just put down
-    local spell = util.spell(last.name)
-    if not spell then return nil end
+-- 1.18.0 (his request 2027-01-01: "make sure the geo bubble gets moved if the camp moves or the target moves outside of
+-- the bubble. also let me toggle if the geo bubble gets moved"): geo.move (on) switches all the moving below off; the
+-- mob only has to be outside the bubble (REACH + 1, not 15') for OUT_SECS in a row (a mob stepping about isn't a
+-- move); the camp spot set somewhere else than where the bubble went down, with the luopan out of reach of it, moves
+-- it too, between fights (the next mobs are pulled to the new camp).
+-- 1.18.2 (his request 2027-01-01, Geomancy tab: "this section needs a delay so that the luopan doesnt go away for no
+-- reason, also give me a check box to allow/not allow the luopan to be replaced under bolster or blaze of glory"):
+-- every reason to move it (mob / new mob / member out of reach, camp moved) must hold geo.move_delay seconds in a row
+-- (default 5; a pulled mob walking in to camp is no reason); geo.keep_boosted (default on) keeps a luopan while Bolster
+-- is up or one put down with Blaze of Glory - no Full Circle for any reason, another Geo spell picked included.
+local function off_reason(player, pet, bt, last, spell)
     local function d(a, b) local dx, dy = a.x - b.x, a.y - b.y return math.sqrt(dx * dx + dy * dy) end
     if S.geo.geo ~= '' and S.geo.geo:lower() ~= last.name:lower() and h.party_engaged(player) then
-        return 'changing it to ' .. S.geo.geo
+        return 'changing it to ' .. S.geo.geo, true                 -- (his own pick: at once)
+    end
+    if S.geo.move == false then return nil end
+    -- between fights: the camp moved since it went down, and the luopan is out of the new camp's reach (in a fight the
+    -- mob / member checks below decide: the fight may be away from the camp)
+    local c, zone = state.camp, (windower.ffxi.get_info() or {}).zone
+    if c and c.zone == zone and not bt and not h.party_engaged(player) then
+        local was = last.camp
+        local moved = not was or math.abs(was.x - c.x) + math.abs(was.y - c.y) > 3
+        if moved and d(pet, c) > REACH + 1 then return ("the camp moved (%d' from the luopan)"):format(math.floor(d(pet, c))) end
     end
     if util.targets(spell, 'Enemy') then
         if not bt then return nil end                            -- between fights: the next mob may come to it
         local dist = d(pet, bt)
-        if dist > (tonumber(S.geo.full_circle_range) or 15) then return 'luopan too far from the target' end
+        local range = math.min(tonumber(S.geo.full_circle_range) or (REACH + 1), REACH + 1)
         if bt.id ~= last.target and dist > REACH then return ("the new mob is %d' from the luopan"):format(math.floor(dist)) end
+        if dist > range then return ("the mob moved out of the bubble (%d' from the luopan)"):format(math.floor(dist)) end
         return nil
     end
     -- a bubble for the party, put down on me or a member: moved when that one is out of its reach
@@ -530,6 +546,35 @@ function support.luopan_off(player, pet, bt)
         return ("%s is %d' from the luopan"):format(m.name, math.floor(d(pet, m)))
     end
     return nil
+end
+
+function support.boosted(player)
+    if util.has_buff(player.buffs, 513) then return 'Bolster' end
+    local last = state.geo_last
+    if last and last.blaze then return 'Blaze of Glory' end
+    return nil
+end
+
+function support.luopan_off(player, pet, bt)
+    local last = state.geo_last
+    if not last or clock() - last.at < 8 then state.geo_off_since = nil return nil end   -- just put down
+    local spell = util.spell(last.name)
+    if not spell then return nil end
+    local why, now_ok = off_reason(player, pet, bt, last, spell)
+    if not why then state.geo_off_since = nil return nil end
+    local boost = S.geo.keep_boosted ~= false and support.boosted(player)
+    if boost then
+        if not state.geo_boost_said or clock() - state.geo_boost_said > 60 then
+            state.geo_boost_said = clock()
+            h.log(('Keeping the luopan (%s): %s'):format(boost, why))
+        end
+        return nil
+    end
+    if now_ok then state.geo_off_since = nil return why end
+    state.geo_off_since = state.geo_off_since or clock()
+    if clock() - state.geo_off_since < (tonumber(S.geo.move_delay) or 5) then return nil end
+    state.geo_off_since = nil
+    return why
 end
 
 -- Somebody on our side hit the mob (cure-hate also counts, but a hit or enfeeble from us is what we see).

@@ -94,10 +94,14 @@ function hud.draw()
     if clock() - last_draw < 1 then return end
     last_draw = clock()
     for name, a in pairs(hud.alts) do if clock() - a.t > 60 then hud.alts[name] = nil end end
-    local lines = hud.lines()
+    -- (1.19.2, his request 2027-01-01: "if vanguard isnt running, dont show this screen": while //vg off no alts list
+    -- and no buttons - only a paused farming run's own line, "Farming: paused")
+    local lines = S.enabled == false and {} or hud.lines()
     local fl = hud.farm_line()
     if not S.alts.hud or (#lines == 0 and not fl) then
         if box then box:hide() end
+        hud.text = nil
+        hud.draw_buttons()
         return
     end
     if not box then
@@ -110,6 +114,85 @@ function hud.draw()
     box:text(table.concat(t, '\n'))
     box:show()
     hud.text = table.concat(t, '\n')
+    hud.draw_buttons()
+end
+
+------------------------------------------------------------------------
+-- The Sneak + Invisible button under the box (1.17.0, his request 2027-01-01: "make a button that will allow me to sneak
+-- and invisble the entire party using accession both times. also let me select the character that does it", "i should
+-- be able to click it"). Two small boxes right under the alts box: [Sneak + Invisible party] casts; "by <name> >" goes
+-- to the next character who can (Scholar main or sub: me or an alt reporting to me). Saved: hud.stealth_by.
+------------------------------------------------------------------------
+local gobox, whobox, buttons_on = nil, nil, false
+local BTN = { bg = { alpha = 220, red = 40, green = 70, blue = 60 }, text = { font = 'Consolas', size = 10 }, padding = 4 }
+
+-- who can do it: me first (when I can), then the alts, by name
+function hud.stealth_casters()
+    local out = {}
+    local p = windower.ffxi.get_player()
+    local sl = package.loaded.vg_stealth
+    if p and sl and sl.job_ok((p.main_job or '') .. '/' .. (p.sub_job or '')) then out[#out + 1] = p.name end
+    local names = {}
+    for name, a in pairs(hud.alts) do if sl and sl.job_ok(a.job) and clock() - a.t < 60 then names[#names + 1] = name end end
+    table.sort(names)
+    for _, n in ipairs(names) do out[#out + 1] = n end
+    return out
+end
+
+function hud.stealth_by()
+    local list = hud.stealth_casters()
+    local want = S.hud.stealth_by or ''
+    for _, n in ipairs(list) do if n:lower() == want:lower() then return n end end
+    -- (the saved one isn't here / can't: the first who can - and it stays the one, so a newcomer doesn't take over)
+    if list[1] then S.hud.stealth_by = list[1] end
+    return list[1]
+end
+
+function hud.draw_buttons()
+    if not box or not hud.text or S.enabled == false then
+        if gobox then gobox:hide() whobox:hide() end
+        buttons_on = false
+        return
+    end
+    if not gobox then
+        gobox = texts.new('', { pos = { x = 0, y = 0 }, bg = BTN.bg, text = BTN.text, padding = BTN.padding })
+        whobox = texts.new('', { pos = { x = 0, y = 0 }, bg = { alpha = 200, red = 30, green = 32, blue = 40 }, text = BTN.text, padding = BTN.padding })
+    end
+    local bx, by = box:pos()
+    local _, bh = box:extents()
+    local by_name = hud.stealth_by()
+    gobox:text(by_name and '[ Sneak + Invisible party ]' or '\\cs(140,140,150)[ Sneak + Invisible party ]\\cr')
+    whobox:text(by_name and ('by ' .. by_name .. '  >') or 'nobody with /SCH')
+    gobox:pos(bx, by + (bh or 0) + 3)
+    gobox:show()
+    local gw = select(1, gobox:extents()) or 190
+    whobox:pos(bx + gw + 4, by + (bh or 0) + 3)
+    whobox:show()
+    buttons_on = true
+end
+
+-- left click on one of the two (Windower mouse: 1 = button down, 2 = up). True = the click was ours (not the game's).
+function hud.mouse(mtype, x, y)
+    if not gobox or not buttons_on then return false end
+    local on_go, on_who = gobox:hover(x, y), whobox:hover(x, y)
+    if not on_go and not on_who then return false end
+    if mtype == 2 then return true end
+    if mtype ~= 1 then return mtype == 0 and false or true end
+    if on_who then
+        local list = hud.stealth_casters()
+        if #list == 0 then h.log('Sneak + Invisible: nobody here has Scholar as main or sub job') return true end
+        local cur, i = hud.stealth_by(), 0
+        for k, n in ipairs(list) do if n == cur then i = k end end
+        S.hud.stealth_by = list[i % #list + 1]
+        if h.save then h.save() end
+        h.log('Sneak + Invisible: done by ' .. S.hud.stealth_by)
+        hud.draw_buttons()
+        return true
+    end
+    local who = hud.stealth_by()
+    if not who then h.log('Sneak + Invisible: nobody here has Scholar as main or sub job') return true end
+    windower.send_command('vg sneakinvis ' .. who)
+    return true
 end
 
 -- Party TP / battle target HP (1.2.0, Silmaril audit 2.8, after Insight; off by default: //vg set hud.tp true).
@@ -161,6 +244,7 @@ function hud.draw_tp()
 end
 
 function hud.destroy()
+    if gobox then gobox:destroy() whobox:destroy() gobox, whobox = nil, nil end
     if box then box:destroy() box = nil end
     if tpbox then tpbox:destroy() tpbox = nil end
 end

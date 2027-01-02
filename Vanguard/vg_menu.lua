@@ -239,13 +239,13 @@ function menu.config(settings)
                   -- 1.5.0 (Control 2.3.0): menu mirroring, the Geo bubble shift, the widescan watch list
                   mirror_on = (settings.mirror or {}).on == true, mirror_follow = (settings.mirror or {}).follow ~= false,
                   -- 1.15.0: what is copied, one short text (the profile message is near its 8000-byte limit)
-                  mirror_copy = mirror_copy(settings), geo_shift = tonumber(settings.geo.shift) or 0,
+                  mirror_copy = mirror_copy(settings), mirror_hide = settings.mirror.hide == true, geo_shift = tonumber(settings.geo.shift) or 0,
                   geo_shift_to = settings.geo.shift_to == 'leader' and 'leader' or 'mob',
                   scan_watch = type((settings.scan or {}).watch) == 'string' and settings.scan.watch or '',
                   sortie_map = (settings.sortie_map or {}).on ~= false,      -- the Sortie overlay (1.5.1)
                   -- 1.12.0 (Control 2.9.0): danger awareness switches
                   danger_on = (settings.danger or {}).on ~= false, danger_gaze = (settings.danger or {}).gaze ~= false,
-                  danger_dodge = (settings.danger or {}).dodge ~= false, danger_stun = (settings.danger or {}).stun ~= false },
+                  danger_dodge = (settings.danger or {}).dodge ~= false, danger_dodge_damage = (settings.danger or {}).dodge_damage == true, danger_stun = (settings.danger or {}).stun ~= false },
         rest = settings.rest, mana = text_entries(settings.mana, { 'devotion_to' }), cleanse = settings.cleanse,
         cleanse_skip = util.split(settings.cleanse.skip, ','),
         songs_when = settings.songs.when,
@@ -290,7 +290,7 @@ function menu.extra(settings)
         song_slots = settings.songs.slots, dummy = settings.songs.dummy, marcato_song = settings.songs.marcato_song,
         clarion_song = settings.songs.clarion_song, aoe_names = settings.songs.aoe_names,
         song_duration = settings.songs.duration, refresh_before = settings.songs.refresh_before, song_party_fix = settings.songs.party_fix,
-        hate_first = settings.geo.hate_first, cure_spread = settings.geo.cure_spread ~= false, party_mp = settings.geo.party_mp,
+        hate_first = settings.geo.hate_first, cure_spread = settings.geo.cure_spread ~= false, geo_move = settings.geo.move ~= false, geo_move_delay = tonumber(settings.geo.move_delay) or 5, geo_keep_boosted = settings.geo.keep_boosted ~= false, geo_new_delay = tonumber(settings.geo.new_delay) or 0, party_mp = settings.geo.party_mp,
         disengage = settings.assist.disengage, defend = settings.assist.defend, autotarget = settings.assist.autotarget,
         assist = { range = settings.assist.engage_range, switch = settings.assist.switch ~= false, delay = settings.assist.delay or 0,
                    below_hp = settings.assist.below_hp or 100, on_claim = settings.assist.on_claim == true,

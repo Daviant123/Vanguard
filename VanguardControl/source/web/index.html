@@ -829,6 +829,8 @@ function jobExtras(p) {
     ${chk("Dia first, so Geo debuffs work (get on the hate list)", x.hate_first, set("geo.hate_first", "true"), set("geo.hate_first", "false"))}
     ${x.cure_spread !== undefined ? chk("Several mobs: Cure whoever most of them attack, so the bubble works on all", !!x.cure_spread, set("geo.cure_spread", "true"), set("geo.cure_spread", "false"),
       "An enemy bubble only works on a mob that has you on its hate list. With 2 or more mobs on the party, a small Cure on the member most of them are attacking (usually the tank) puts you on every one of their hate lists. One Cure per pull; another only when a new mob joins. Needs Cure from the sub job (/WHM, /RDM, /SCH). Default: on.") : ""}
+    ${x.geo_move !== undefined ? chk("Move the Geo bubble when the mob walks out of it or the camp moves", !!x.geo_move, set("geo.move", "true"), set("geo.move", "false"),
+      "Full Circle, then the bubble is put down again: when the mob has been outside the bubble for 3 seconds, a new mob is away from it, or the camp was moved somewhere the bubble doesn't reach (between fights). Off: the bubble stays where it was put until it wears off (it is still changed when you pick another Geo spell). Default: on.") : ""}
     ${x.geo_indi_engaged !== undefined ? chk("Indi only while the party fights", !!x.geo_indi_engaged, set("geo.indi_engaged", "true"), set("geo.indi_engaged", "false"),
       "My own Indi spell is put up only while I, the leader or a party member is fighting. One already up is left to wear off. Default: off (always kept up).") : ""}
     ${chk("Entrust Indi-Haste / Indi-Fury to the leader automatically", lc((p.config || {}).entrust) === "auto", set("geo.entrust", "auto"), "menu entrust none")}
@@ -1397,6 +1399,8 @@ function mirrorBox(p) {
     <div class="checks" style="margin-top:6px">
     ${chk("Also copy between characters that don't follow anyone (everyone)", !!r.mirror_on, "__all mirror on", "__all mirror off",
       "The older menu mirror: whatever you click on any character with this on, the others with it on copy (if they stand within 6' or can walk there, and are idle). A different menu on one of them stops it there. Default: off.")}
+    ${r.mirror_hide == null ? "" : chk("Hide the copied menu on the followers' screens (everyone)", !!r.mirror_hide, "__all mirror hide on", "__all mirror hide off",
+      "Off (the default): a follower shows the menu it is copying, so one that doesn't close by itself can be closed with Escape. On: the menu stays off its screen (tidier), but if something goes wrong the character is stuck in a menu it can't see - then use Unlock below.")}
     </div>
     <div class="row" style="margin-top:6px;align-items:center;gap:8px">
       <button onclick="post('*','mirror unlock')" title="A character that can't use a portal or NPC, or whose spells don't go off, may still be inside a copied menu it can't see. This closes it on every character (the same as pressing Escape in that menu). In game: //vg mirror unlock">Unlock stuck characters</button>
@@ -1412,7 +1416,9 @@ function dangerBox(p) {
     ${r.danger_on ? chk("Gaze moves: turn your back until it's over", !!r.danger_gaze, "__all set danger.gaze true", "__all set danger.gaze false",
       "Petro Eyes, Chaotic Eye, Mortal Ray and other gazes only hit who faces the monster.") : ""}
     ${r.danger_on ? chk("Area moves: step out (healers / mages / support; cones: everyone but the tank)", !!r.danger_dodge, "__all set danger.dodge true", "__all set danger.dodge false",
-      "Only when there is time to get out before it goes off. Melee step behind the monster for a cone in front.") : ""}
+      "Only when there is time to get out before it goes off, at most 9 yalms, and never towards a monster that isn't in the fight (that would pull it). Melee step behind the monster for a cone in front.") : ""}
+    ${r.danger_on && r.danger_dodge && r.danger_dodge_damage != null ? chk("...also out of round areas that only do damage", !!r.danger_dodge_damage, "__all set danger.dodge_damage true", "__all set danger.dodge_damage false",
+      "Off (the default): an area move around the monster that only does damage (Grand Slam, most roars) is stood through - the healer cures it. Running out of those sent characters into other monsters. Moves with a bad effect (sleep, stun, paralysis...) are always stepped out of.") : ""}
     ${r.danger_on ? chk("Stun moves that petrify, charm, terrify, sleep or kill", !!r.danger_stun, "__all set danger.stun true", "__all set danger.stun false",
       "Whoever can (Stun, Head Butt, Violent Flourish, Shield Bash, Weapon Bash); only one character stuns each move.") : ""}
   </div><div class="hint">Which moves are dangerous comes from the game's own data for every monster move (area, range, gaze, ailment).</div></div>`;
@@ -2310,6 +2316,24 @@ function geoShiftBox(p) {
       <label class="field" title="Which way the bubble moves.">toward ${sel("set geo.shift_to ", [{v: "mob", l: "the mob"}, {v: "leader", l: "the leader"}], to)}</label>
     </div></div>`;
 }
+// Moving the luopan (addon 1.18.0 / 1.18.2, geo.move / move_delay / keep_boosted): his asks 2027-01-01 - move it when the
+// mob or camp moves, a wait so it doesn't go away for no reason, and keep a Bolster / Blaze of Glory luopan
+function geoMoveBox(p) {
+  const r = (p.config || {}).react;
+  if (!r || r.geo_move_delay == null) return "";            // (an addon before 1.18.2)
+  const dl = String(r.geo_move_delay);
+  const opts = [0, 3, 5, 8, 10, 15, 20, 30].map(n => ({v: String(n), l: n ? n + " seconds" : "no wait"}));
+  return `<div class="box"><h3>Moving the luopan</h3>
+    ${chk("Move the bubble when the mob walks out of it or the camp moves", !!r.geo_move, "set geo.move true", "set geo.move false",
+      "Full Circle, then the bubble is put down again: when the mob is outside the bubble, a new mob is away from it, the member a party bubble is on walks off, or the camp was moved somewhere the bubble doesn't reach (between fights). Off: it stays until it wears off. Default: on.")}
+    <div class="row" style="flex-wrap:wrap;gap:6px 14px;align-items:flex-end">
+      <label class="field" title="The reason to move it has to last this long in a row - a mob being pulled in to camp, or stepping about, is no reason. Picking another Geo spell still replaces it at once. Default: 5 seconds.">Wait before moving it ${sel("set geo.move_delay ", withCur(opts, dl, v => v + " seconds"), dl)}</label>
+      ${r.geo_new_delay == null ? "" : `<label class="field" title="After the luopan is gone (it died, wore off, or Full Circle took it), wait this long before putting a new one down. Default: no wait.">Wait before a new luopan ${sel("set geo.new_delay ", withCur(opts, String(r.geo_new_delay), v => v + " seconds"), String(r.geo_new_delay))}</label>`}
+    </div>
+    ${chk("Keep the luopan while Bolster is up or when it was put down with Blaze of Glory", !!r.geo_keep_boosted, "set geo.keep_boosted true", "set geo.keep_boosted false",
+      "On: a boosted luopan is never recalled (no Full Circle to move or change it) - it stays until it dies or wears off. Off: it is moved or replaced like any other. Default: on.")}
+  </div>`;
+}
 function geoTab(p) {
   const m = p.menu || {}, cfg = p.config || {}, mods = cfg.modules || {};
   const party = arr(p.party);
@@ -2330,6 +2354,7 @@ function geoTab(p) {
       return rows.join("") + `<div class="hint" style="margin-top:6px">As of the character's last report (about every 15 s). A bubble reaches about 6' around the luopan.</div>`;
     })()}</div>
     ${geoShiftBox(p)}
+    ${geoMoveBox(p)}
     <div class="slots">
       <label class="field">Indi (on me) ${sel("menu indi ", indi, cfg.indi || "", "none")}</label>
       <label class="field">Geo (luopan) ${sel("menu geo ", geo, cfg.geo || "", "none")}</label>
@@ -2340,7 +2365,7 @@ function geoTab(p) {
       <span class="hint">on</span>
       <select id="entWho">${[{v: "", l: "— nobody —"}].concat(party.slice(1).map(n => ({v: n, l: n}))).map(o => opt(o.v, o.l, entWho)).join("")}</select>
     </div></div>
-    <div class="hint">Full Circle recalls the luopan if the fight moves away from it.</div>
+    <div class="hint">Full Circle recalls the luopan if the mob walks out of the bubble or the camp moves (see Moving the luopan above).</div>
   </div>`;
 }
 

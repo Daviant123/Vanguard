@@ -39,11 +39,16 @@ danger.STUN = { petrify = true, charm = true, terror = true, doom = true, death 
                 stun = true }
 danger.RUN_SPEED = 5            -- yalms a second, about; a dodge longer than the time left isn't tried
 danger.MARGIN = 2.5             -- how far past the edge of the area to stand
+-- 1.19.0 (his report 2027-01-01, Temenos: "constantly trying to fan out or run away which causes aggro" - Grand Slam
+-- (15' around a Gigas) sent the healers 17' out, into the next mobs): a step out is at most MAX_RUN yalms, never to a
+-- spot near a monster that isn't in the fight (util.aggro_risk; turned as much as 90 degrees to find one, else
+-- stay), and a round area that only does damage is stood through unless danger.dodge_damage is on (the healer cures it).
+danger.MAX_RUN = 9
 
 function danger.init(settings, runtime_state, helpers)
     S, state, h = settings, runtime_state, helpers
     S.danger = S.danger or {}
-    for k, v in pairs({ on = true, gaze = true, dodge = true, stun = true, leader = false }) do
+    for k, v in pairs({ on = true, gaze = true, dodge = true, stun = true, leader = false, dodge_damage = false }) do
         if S.danger[k] == nil then S.danger[k] = v end
     end
     state.stun_claim = state.stun_claim or {}
@@ -76,12 +81,23 @@ local function say(key, text)
     h.log(text)
 end
 
--- A dodge spot: `away_from` + the way to me, at `dist` from it.
-local function spot_away(away_from, me, dist)
+-- a spot that doesn't bring a monster outside the fight onto us (skip: the one fought)
+local function safe(p, skip) return util.aggro_risk(p.x, p.y, util.AGGRO_R, skip) == nil end
+
+-- A dodge spot: `away_from` + the way to me, at `dist` from it - turned round `away_from` up to 90 degrees either way
+-- when straight out is near another monster; nil when no spot is safe.
+local function spot_away(away_from, me, dist, skip)
     local dx, dy = me.x - away_from.x, me.y - away_from.y
     local len = math.sqrt(dx * dx + dy * dy)
     if len < 0.01 then dx, dy, len = 1, 0, 1 end
-    return { x = away_from.x + dx / len * dist, y = away_from.y + dy / len * dist }
+    dx, dy = dx / len, dy / len
+    for _, deg in ipairs({ 0, 30, -30, 60, -60, 90, -90 }) do
+        local a = math.rad(deg)
+        local c, s = math.cos(a), math.sin(a)
+        local p = { x = away_from.x + (dx * c - dy * s) * dist, y = away_from.y + (dx * s + dy * c) * dist }
+        if safe(p, skip) then return p end
+    end
+    return nil
 end
 
 -- A spot beside (or behind) the monster at distance `dist`: the side nearer to me.
@@ -140,19 +156,20 @@ function danger.on_readies(actor, move_id, target_id, player, move_name)
     local melee = (rl == 'melee' or rl == 'pet' or rl == '')
     if eff == '' and h.casting and h.casting() then return end          -- (damage only: the cast in progress first)
     local spot, way
-    if aoe == 1 and not melee and dist <= r + 1 then                     -- all around the monster
-        spot = spot_away(actor, me, r + danger.MARGIN)
-    elseif aoe == 2 and not melee and target_id ~= me.id then           -- around someone else it targets
+    local round_ok = eff ~= '' or S.danger.dodge_damage              -- (1.19.0: damage only - stand through it)
+    if aoe == 1 and not melee and round_ok and dist <= r + 1 then                     -- all around the monster
+        spot = spot_away(actor, me, r + danger.MARGIN, actor.id)
+    elseif aoe == 2 and not melee and round_ok and target_id ~= me.id then           -- around someone else it targets
         local t = windower.ffxi.get_mob_by_id(target_id)
-        if t and t.x and flat(me, t) <= r + 1 then spot = spot_away(t, me, r + danger.MARGIN) end
+        if t and t.x and flat(me, t) <= r + 1 then spot = spot_away(t, me, r + danger.MARGIN, actor.id) end
     elseif aoe == 4 and dist <= r + 1 and off_front(actor, me) < math.pi / 3 + 0.2 then   -- cone in front
         spot = spot_side(actor, me, melee and 2.5 or math.max(dist, 4), melee)
     elseif aoe == 8 and dist <= r + 1 and off_front(actor, me) > 2 * math.pi / 3 - 0.2 then   -- cone behind
         spot = spot_side(actor, me, math.max(dist, 2.5), false)
     end
-    if not spot then return end
+    if not spot or not safe(spot, actor.id) then return end
     way = flat(me, spot)
-    if way > left * danger.RUN_SPEED then return end                     -- can't make it in time: stay
+    if way > left * danger.RUN_SPEED or way > danger.MAX_RUN then return end   -- can't make it in time / too far: stay
     state.dodge = { x = spot.x, y = spot.y, id = actor.id, untl = untl }
     say('dodge' .. actor.id .. ':' .. move_id, ('%s readies %s: stepping out of it'):format(actor.name, name))
 end

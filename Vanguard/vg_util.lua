@@ -172,6 +172,24 @@ function util.alliance_ids(ids)
     return ids
 end
 
+-- 1.19.0 (his report 2027-01-01: "the characters are constantly trying to fan out or run away which causes aggro"):
+-- the nearest monster near (x, y) that isn't in a fight yet (not claimed, not engaged) - one that could aggro if we
+-- walk up to it - and how far it is; nil when none is within `radius`. skip: a mob id, or a set of ids, to leave out
+-- (the one fought, the one walked to).
+function util.aggro_risk(x, y, radius, skip)
+    local best, bd
+    local skipped = type(skip) == 'table' and skip or { [skip or false] = true }
+    for _, m in pairs(windower.ffxi.get_mob_array() or {}) do
+        if m and m.x and m.is_npc and m.spawn_type == 16 and (m.hpp or 0) > 0 and not skipped[m.id]
+            and (m.claim_id or 0) == 0 and (m.status or 0) == 0 and m.valid_target ~= false then
+            local d = math.sqrt((m.x - x) ^ 2 + (m.y - y) ^ 2)
+            if d <= radius and (not bd or d < bd) then best, bd = m, d end
+        end
+    end
+    return best, bd
+end
+util.AGGRO_R = 12                -- yalms kept from a monster not in the fight (sight / sound reach, about)
+
 function util.dist(mob)
     if not mob or not mob.distance then return 999 end
     return math.sqrt(mob.distance)
