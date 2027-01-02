@@ -149,6 +149,9 @@ These are on by default and survive presets:
   `//vg set follow.trail false` for straight-line following.
 - **Stays on across zones (1.14.0).** A character that follows someone stays on after any zone change; only farming
   stops. Assist box: "Stay on when changing zones", or `//vg set follow.keep_zone false`.
+- **Geo bubbles on every mob (1.16.0).** With 2+ mobs on the party, the Geomancer casts one Cure on whoever most of them
+  attack, so it is on all their hate lists and an enemy bubble works on each; another only when a new mob joins. Needs
+  Cure from the sub job. `//vg set geo.cure_spread false` to stop.
 - **Quiet in towns (1.15.1).** In the cities, the Mog House and other towns (where pets aren't allowed) only raise,
   cures and removing ailments run: no buffs, songs, rolls, abilities or trusts. `//vg set town.quiet false` to undo.
 - **Copies the leader's clicks (1.14.0).** Talk to an NPC, Home Point or device on the leader and the followers walk to
@@ -156,6 +159,7 @@ These are on by default and survive presets:
   off. **Choose what is copied (1.15.0):** the Team tab's "Copy the leader's actions" box (everyone) or the Assist box
   (one character): NPC menus, Warps (Home Points, Survival Guides, Waypoints), Trades, Shop buys, Walk over to the NPC.
   Trades and shop buys are off by default (they use up items and gil). In game: `//vg mirror menus|warps|trades|buys|walk on|off`.
+  Stuck in a copied menu (no portals, spells refused)? It closes by itself now; or `//vg mirror unlock` / the Copy box's Unlock button.
 - **Faster following (1.2.0).** Walking and steering (following, formation, trail, camp, closing in on the mob) is
   checked 10 times a second; spells, abilities and weapon skills are still decided 4 times a second. Your main sends
   its position 10 times a second while it walks. Off by default: `//vg set follow.move_tick 0.1` to try it

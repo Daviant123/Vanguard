@@ -55,3 +55,34 @@ func TestPageMirrorKinds(t *testing.T) {
 		t.Errorf("the Copy box is not in Simple view")
 	}
 }
+
+// App 2.13.0 (addon 1.16.0): the Geomancer box's "Cure whoever most of them attack" switch (extra.cure_spread).
+func TestPageGeoCureSpread(t *testing.T) {
+	b, _ := webFS.ReadFile("web/index.html")
+	page := string(b)
+	for _, want := range []string{"x.cure_spread !== undefined", `set("geo.cure_spread", "true")`, "Several mobs: Cure whoever most of them attack"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page has no %q", want)
+		}
+	}
+}
+
+// App 2.13.0: the settings search box at the top.
+func TestPageSettingsSearch(t *testing.T) {
+	b, _ := webFS.ReadFile("web/index.html")
+	page := string(b)
+	for _, want := range []string{`id="search"`, `id="searchres"`, "function runSearch()", "function searchItems(root)", "function searchGo(n)",
+		"function tabHtmlFor(id, c, p, s)", "const REASON_TAB", "What ${esc(selected)} did lately"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page has no %q", want)
+		}
+	}
+}
+
+// App 2.13.0 (addon 1.16.1): the Copy box's "Unlock stuck characters" button.
+func TestPageMirrorUnlock(t *testing.T) {
+	b, _ := webFS.ReadFile("web/index.html")
+	if !strings.Contains(string(b), `post('*','mirror unlock')`) {
+		t.Errorf("the page has no Unlock button")
+	}
+}

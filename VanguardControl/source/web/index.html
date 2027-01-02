@@ -40,6 +40,20 @@ header { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border
 header h1 { font-size: 15px; margin: 0 8px 0 0; letter-spacing: .04em; }
 header h1 span { color: var(--accent); }
 header .status { color: var(--muted); margin-left: auto; }
+/* settings search (2.13.0) */
+#searchwrap { position: relative; }
+#search { width: 230px; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+#searchres { position: absolute; top: calc(100% + 4px); right: 0; width: min(600px, 90vw); max-height: 65vh; overflow: auto; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 8px; z-index: 60; box-shadow: 0 8px 24px rgba(0,0,0,.45); display: none; padding: 4px 0; }
+#searchres .sr-h { padding: 6px 10px 2px; color: var(--accent); font-weight: 600; font-size: 12px; }
+#searchres .sr { padding: 4px 10px 4px 14px; cursor: pointer; }
+#searchres .sr:hover { background: var(--panel-2); }
+#searchres .sr .w { color: var(--muted); font-size: 12px; }
+#searchres .sr .on { color: var(--good); font-weight: 600; }
+#searchres .sr .off { color: var(--muted); }
+#searchres .sr-none { padding: 8px 12px; color: var(--muted); }
+#searchres mark { background: var(--accent); color: var(--accent-ink); border-radius: 2px; padding: 0 1px; }
+.found { outline: 2px solid var(--accent) !important; outline-offset: 2px; border-radius: 4px; transition: outline-color 1s; }
 .layout { flex: 1; display: grid; grid-template-columns: 250px 1fr; min-height: 0; }
 aside { border-right: 1px solid var(--line); background: var(--panel); overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
 .card { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; background: var(--panel-2); }
@@ -261,6 +275,9 @@ table.sgrid .na { color: var(--line); }
     <input type="checkbox" id="autostart"><span>Auto start</span></label>
   <span id="timerbadge" class="pill on" style="display:none;cursor:pointer" title="Stop timer (Team tab)" onclick="setTab('team')"></span>
   <span id="crashbadge" class="pill warn" style="display:none;cursor:pointer" title="Problems were caught - click to send a report" onclick="setTab('app')"></span>
+  <div id="searchwrap"><input id="search" type="search" autocomplete="off" placeholder="Search settings (e.g. Thunder)"
+    title="Type a spell, ability or word (e.g. Thunder) to find every setting of the selected character that uses it, and what it did lately. Click a result to go there.">
+    <div id="searchres"></div></div>
   <div class="status" id="status">Waiting for characters…</div>
   <button onclick="quitApp()" title="Close Vanguard Control">Quit</button>
 </header>
@@ -810,6 +827,8 @@ function jobExtras(p) {
     <div class="hint">Check in game that the Hover Shot bonus really grows with these steps.</div></div>`);
   if (job === "GEO") out.push(`<div class="box"><h3>Geomancer</h3>
     ${chk("Dia first, so Geo debuffs work (get on the hate list)", x.hate_first, set("geo.hate_first", "true"), set("geo.hate_first", "false"))}
+    ${x.cure_spread !== undefined ? chk("Several mobs: Cure whoever most of them attack, so the bubble works on all", !!x.cure_spread, set("geo.cure_spread", "true"), set("geo.cure_spread", "false"),
+      "An enemy bubble only works on a mob that has you on its hate list. With 2 or more mobs on the party, a small Cure on the member most of them are attacking (usually the tank) puts you on every one of their hate lists. One Cure per pull; another only when a new mob joins. Needs Cure from the sub job (/WHM, /RDM, /SCH). Default: on.") : ""}
     ${x.geo_indi_engaged !== undefined ? chk("Indi only while the party fights", !!x.geo_indi_engaged, set("geo.indi_engaged", "true"), set("geo.indi_engaged", "false"),
       "My own Indi spell is put up only while I, the leader or a party member is fighting. One already up is left to wear off. Default: off (always kept up).") : ""}
     ${chk("Entrust Indi-Haste / Indi-Fury to the leader automatically", lc((p.config || {}).entrust) === "auto", set("geo.entrust", "auto"), "menu entrust none")}
@@ -1378,7 +1397,10 @@ function mirrorBox(p) {
     <div class="checks" style="margin-top:6px">
     ${chk("Also copy between characters that don't follow anyone (everyone)", !!r.mirror_on, "__all mirror on", "__all mirror off",
       "The older menu mirror: whatever you click on any character with this on, the others with it on copy (if they stand within 6' or can walk there, and are idle). A different menu on one of them stops it there. Default: off.")}
-    </div></div>`;
+    </div>
+    <div class="row" style="margin-top:6px;align-items:center;gap:8px">
+      <button onclick="post('*','mirror unlock')" title="A character that can't use a portal or NPC, or whose spells don't go off, may still be inside a copied menu it can't see. This closes it on every character (the same as pressing Escape in that menu). In game: //vg mirror unlock">Unlock stuck characters</button>
+      <span class="hint">Can't use a portal or NPC, or spells don't go off after a copied click? Click this.</span></div></div>`;
 }
 // Danger awareness (2.9.0, addon 1.12.0): switches for everyone (config.react.danger_*)
 function dangerBox(p) {
@@ -3615,6 +3637,153 @@ function render() {
   }
   $("status").textContent = names.length ? `${online} of ${names.length} character(s) online` : "Waiting for characters…";
 }
+
+// ---------- settings search (2.13.0, his ask 2027-01-01: "up in the top add a search bar, so for example i see something
+// happening like "thunder" on one character. i can type it in and find the function that is using it") ----------
+// Every tab of the selected character is drawn off screen (Full view, so the hidden tabs count too) and searched: tick
+// boxes (ticked = in use), drop-downs (picked = in use, else "can be picked"), table rows (ticked for whom), text boxes,
+// and any other text. Plus its recent activity lines ("Thunder -> <bt> (burst)": the reason is in brackets). A click
+// opens the tab and outlines the setting.
+const SEARCH_SKIP = { chat: true, news: true, app: true };
+// the reason in a cast line's brackets -> the tab where that is set
+const REASON_TAB = [["burst", "debuffs"], ["debuff", "debuffs"], ["enfeeble", "debuffs"], ["dispel", "debuffs"], ["sleep", "debuffs"],
+  ["geo", "geo"], ["indi", "geo"], ["entrust", "geo"], ["song", "songs"], ["buff", "buffs"], ["cure", "heal"], ["heal", "heal"],
+  ["raise", "heal"], ["-na", "heal"], ["trigger", "adv"], ["reaction", "adv"], ["skillchain", "scf"], ["hate", "job"], ["ws", "job"], ["weapon skill", "job"]];
+function tabHtmlFor(id, c, p, s) {
+  const fn = {job: () => jobTab(c, p), scf: () => scfTab(c, p), heal: () => healTab(p, s), buffs: () => buffsTab(p), debuffs: () => debuffsTab(p),
+              songs: () => songsTab(p), geo: () => geoTab(p), adv: () => advTab(p), team: () => teamTab(c, p), strat: () => stratTab(c, p),
+              farm: () => farmTab(c, p)}[id];
+  return fn ? fn() : "";
+}
+const sNorm = t => String(t || "").replace(/\s+/g, " ").trim();
+// the things a search can find in one drawn tab: {el, key, text, on: true/false/null, how}
+function searchItems(root) {
+  const out = [], done = new Set();
+  const place = el => { const b = el.closest(".box"); const h = b && b.querySelector("h3"); return h ? sNorm(h.textContent) : ""; };
+  root.querySelectorAll("label.chk").forEach(l => {
+    const t = sNorm((l.querySelector("span") || l).textContent), i = l.querySelector("input");
+    done.add(l); out.push({el: l, key: "chk:" + t, text: t, on: i ? i.checked : null, how: i && i.checked ? "ticked" : "not ticked", box: place(l)});
+  });
+  root.querySelectorAll("select").forEach(se => {
+    const lab = se.closest("label"), name = lab ? sNorm(Array.from(lab.childNodes).filter(n => n.nodeType === 3).map(n => n.textContent).join(" ")) : "";
+    Array.from(se.options).forEach(o => {
+      const t = sNorm(o.textContent);
+      out.push({el: se, key: "sel:" + name + ":" + t, text: (name ? name + ": " : "") + t, on: o.selected, how: o.selected ? "picked" : "can be picked", box: place(se), match: t + " " + name, sel: name, opt: t});
+    });
+    done.add(se);
+  });
+  root.querySelectorAll("tr").forEach(tr => {
+    const td = tr.querySelector("td");
+    if (!td) return;
+    const t = sNorm(td.textContent), boxes = Array.from(tr.querySelectorAll("input[type=checkbox]"));
+    if (!boxes.length) return;
+    const table = tr.closest("table"), heads = table ? Array.from(table.querySelectorAll("thead th")).map(h => sNorm(h.textContent)) : [];
+    const who = [];
+    Array.from(tr.children).forEach((cell, i) => { const b = cell.querySelector("input[type=checkbox]"); if (b && b.checked) who.push(heads[i] || "yes"); });
+    boxes.forEach(b => done.add(b.closest("label") || b));
+    out.push({el: tr, key: "row:" + t, text: t, on: who.length > 0, how: who.length ? "ticked for " + who.join(", ") : "not ticked", box: place(tr)});
+  });
+  root.querySelectorAll("input[type=text], input:not([type]), textarea").forEach(i => {
+    const v = sNorm(i.value || i.getAttribute("value") || "");
+    if (v) out.push({el: i, key: "txt:" + v, text: v, on: true, how: "typed in", box: place(i)});
+  });
+  // any other text (lists, tags, lines): the smallest element holding it
+  root.querySelectorAll("div, span, b, td, li, button").forEach(el => {
+    if (el.closest("select, label.chk") || done.has(el)) return;
+    const own = sNorm(Array.from(el.childNodes).filter(n => n.nodeType === 3).map(n => n.textContent).join(" "));
+    if (own.length < 2) return;
+    const hint = el.closest(".hint");
+    out.push({el, key: "txt:" + own, text: own, on: hint ? null : true, how: hint ? "mentioned" : "", box: place(el)});
+  });
+  return out;
+}
+function searchMark(t, q) {
+  const i = lc(t).indexOf(q);
+  if (i < 0) return esc(t);
+  return esc(t.slice(0, i)) + "<mark>" + esc(t.slice(i, i + q.length)) + "</mark>" + esc(t.slice(i + q.length));
+}
+let searchHits = [];
+function runSearch() {
+  const q = lc(sNorm($("search").value)), box = $("searchres");
+  if (q.length < 2) { box.style.display = "none"; return; }
+  const c = chars[selected];
+  if (!c) { box.innerHTML = `<div class="sr-none">Click a character first.</div>`; box.style.display = "block"; return; }
+  const p = c.profile || {}, s = c.snapshot || {};
+  const tabs = tabsFor(p).filter(t => !SEARCH_SKIP[t.id]);
+  searchHits = [];
+  const groups = [];
+  const off = document.createElement("div");
+  for (const t of tabs) {
+    let html = "";
+    try { html = tabHtmlFor(t.id, c, p, s); } catch (e) { continue; }
+    off.innerHTML = html;
+    const seen = new Set(), rows = [];
+    for (const it of searchItems(off)) {
+      if (!lc(it.match || it.text).includes(q) || seen.has(it.key)) continue;
+      seen.add(it.key);
+      rows.push(it);
+    }
+    // a drop-down's choices that aren't picked: one line ("can pick Thunder, Thunder II ...")
+    const folded = [], bySel = {};
+    for (const it of rows) {
+      if (it.sel === undefined || it.on) { folded.push(it); continue; }
+      const k = it.box + "|" + it.sel;
+      if (!bySel[k]) { bySel[k] = {...it, text: (it.sel ? it.sel + ": " : "") + "can pick " + it.opt, how: "not picked", opts: [it.opt]}; folded.push(bySel[k]); }
+      else { bySel[k].opts.push(it.opt); bySel[k].text = (it.sel ? it.sel + ": " : "") + "can pick " + bySel[k].opts.join(", "); }
+    }
+    folded.sort((a, b) => (b.on === true) - (a.on === true) || (a.on === null) - (b.on === null));
+    if (folded.length) groups.push({t, rows: folded.slice(0, 25), more: folded.length - 25});
+  }
+  const act = farmLogLines.filter(l => lc(l.text).startsWith(lc(selected) + ":") && lc(l.text).includes(q)).slice(-8).reverse();
+  let html = "";
+  if (act.length) {
+    html += `<div class="sr-h">What ${esc(selected)} did lately (the reason is in brackets)</div>`;
+    html += act.map(l => {
+      const txt = String(l.text).slice(selected.length + 1).trim(), why = lc((txt.match(/\(([^)]*)\)\s*$/) || [])[1] || "");
+      const to = REASON_TAB.find(([w]) => why.includes(w)), have = to && tabs.find(t => t.id === to[1]);
+      const n = have ? searchHits.push({tab: to[1]}) - 1 : -1;
+      return `<div class="sr" ${n >= 0 ? `onclick="searchGo(${n})"` : 'style="cursor:default"'}><span class="w">${esc(l.time)}</span> ${searchMark(txt, q)}${have ? `<span class="w"> · set on the ${esc(have.label)} tab</span>` : ""}</div>`;
+    }).join("");
+  }
+  for (const g of groups) {
+    html += `<div class="sr-h">${esc(g.t.label)}</div>`;
+    html += g.rows.map(it => {
+      const n = searchHits.push({tab: g.t.id, key: it.key}) - 1;
+      const state = it.on === true ? `<span class="on">${esc(it.how || "in use")}</span>` : it.how ? `<span class="off">${esc(it.how)}</span>` : "";
+      return `<div class="sr" onclick="searchGo(${n})">${searchMark(it.text.length > 110 ? it.text.slice(0, 110) + "…" : it.text, q)}
+        <span class="w">${it.box ? " · " + esc(it.box) : ""}${state ? " · " : ""}</span>${state}</div>`;
+    }).join("");
+    if (g.more > 0) html += `<div class="sr-none">...and ${g.more} more on this tab</div>`;
+  }
+  box.innerHTML = html || `<div class="sr-none">Nothing on ${esc(selected)} uses "${esc($("search").value.trim())}".</div>`;
+  box.style.display = "block";
+}
+function searchGo(n) {
+  const h = searchHits[n];
+  if (!h) return;
+  $("searchres").style.display = "none";
+  const p = (chars[selected] || {}).profile || {};
+  if (!viewTabs(tabsFor(p), p).find(t => t.id === h.tab)) { viewMode = "full"; try { localStorage.setItem("vg.view", "full"); } catch (e) {} }
+  setTab(h.tab);
+  const body = $("tabbody");
+  if (!body) return;
+  if (!h.key) return;
+  const it = searchItems(body).find(x => x.key === h.key);
+  if (!it) return;
+  it.el.scrollIntoView({block: "center", behavior: "smooth"});
+  it.el.classList.add("found");
+  setTimeout(() => it.el.classList.remove("found"), 4000);
+}
+(function () {
+  let t = null;
+  const inp = $("search");
+  if (!inp || !inp.addEventListener) return;                   // (the tests' page without a real browser)
+  inp.addEventListener("input", () => { clearTimeout(t); t = setTimeout(runSearch, 150); });
+  inp.addEventListener("focus", () => { if (inp.value.trim().length >= 2) runSearch(); });
+  inp.addEventListener("keydown", e => { if (e.key === "Escape") { inp.value = ""; $("searchres").style.display = "none"; inp.blur(); }
+    if (e.key === "Enter" && searchHits.length) searchGo(0); });
+  document.addEventListener("mousedown", e => { if ($("searchwrap") && !$("searchwrap").contains(e.target)) $("searchres").style.display = "none"; });
+})();
 
 let pageVersion = "";
 async function poll() {

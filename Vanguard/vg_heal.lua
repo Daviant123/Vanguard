@@ -619,9 +619,10 @@ do_status = function(player, urgent)
                 -- the MP is needed for cures (his CharB 2026-11-21: 21 Erases, 10 on Zurii, MP at 1-9 %)
                 if entry[2] == 'Erase' and m.name ~= player.name and ((player.vitals or {}).mpp or 100) < 40 then esuna_ok = false end
                 local held = (state.na_hold[entry[2] .. '>' .. m.name:lower()] or 0) > now()     -- ("no effect": NA_HOLD)
+                if not URGENT[entry[3]] and mages.na_back_held(entry[3], m) then held = true end   -- (comes straight back)
                 if esuna_ok and not held and not skip[entry[3]:lower()] and util.has_buff(bl, entry[1]) then
                     if caress_first(player, entry[2], m.name) then return true end
-                    if try_cast(entry[2], m.name, entry[3], player) then return true end
+                    if try_cast(entry[2], m.name, entry[3], player) then mages.na_sent(entry[2], entry[3], m.name) return true end
                 end
               end
             end

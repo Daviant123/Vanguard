@@ -32,7 +32,14 @@ How it works
   copied"): settings.mirror menus (NPC talks + menu choices), warps (Home Points, Survival Guides, Waypoints... and any
   0x05C choice), trades, buys (shop), walk (run to an NPC up to 60' away; off = only when already within 6'). One set of
   switches for both ways of copying (following and the mirror switch). Defaults: menus, warps, walk on; trades, buys off.
-  Packets sent (only these, only here): 0x01A talk, 0x05B, 0x05C, 0x036, 0x083.
+  Never left stuck (1.16.1, his report 2027-01-01: "the auto click locked CharB out from being able to use the portals in
+  sortie, so she got stuck in basement"): a hidden menu the server still has open locks the character (no portals, every
+  spell refused) while its own screen shows nothing. The server answers a finished menu with 0x052 (NPC release). After
+  each copy: no 0x052 since its last step within 3 s -> the menu is closed (Esc, up to 2 tries); still none -> the menu is
+  put back on its screen (inject_incoming of the hidden 0x034) and it says "press Escape". Its own click (not injected)
+  stops the copy and its menu is never hidden. The leader gone (warped / zoned) with our menu open: closed after 5 s
+  (was: up to 2 minutes). //vg mirror unlock (and the app's Unlock button) closes the last hidden menu by hand.
+  Packets sent (only these, only here): 0x01A talk, 0x05B, 0x05C, 0x036, 0x083; incoming 0x034 only to show a stuck menu.
 ]]
 
 local mirror = {}
@@ -41,6 +48,8 @@ local queue, busy, ev, shop = {}, false, nil, nil
 local expect, expect_until = nil, -100   -- the NPC whose menu is hidden when it opens, and until when
 local skipping = false                   -- following: a trade was left out, so are the choices that belong to it
 local walking_now, stop_at = false, nil  -- running to an NPC right now; when //vg off last asked us to stop
+-- (1.16.1) the last menu hidden here, when our last step went out, the server's last 0x052 (menu finished), my own click
+local last_ev, last_step_at, released_at, own_click_at = nil, -100, -100, -100
 
 local function clock() return os.clock() end
 local function le32(n) n = math.floor(n) % 4294967296 return string.char(n % 256, math.floor(n / 256) % 256, math.floor(n / 65536) % 256, math.floor(n / 16777216) % 256) end
@@ -50,6 +59,9 @@ local function u16(s, at) local a, b = s:byte(at + 1, at + 2) return a + b * 256
 local function hex(s) return (s:gsub('.', function(c) return ('%02x'):format(c:byte()) end)) end
 local function unhex(x) return (x:gsub('%x%x', function(p) return string.char(tonumber(p, 16)) end)) end
 local function patch(s, at, bytes) return s:sub(1, at) .. bytes .. s:sub(at + #bytes + 1) end
+local function cancel_packet(e)        -- what Esc sends for that menu
+    return le32(0) .. le32(e.npc) .. le16(0) .. le16(16384) .. le16(e.index) .. le16(0) .. le16(e.zone) .. le16(e.menu)
+end
 
 function mirror.on() return S.mirror and S.mirror.on == true end
 
@@ -58,7 +70,8 @@ local KINDS = { 'menus', 'warps', 'trades', 'buys', 'walk' }
 mirror.KINDS = KINDS
 local function allowed(kind) return S.mirror and S.mirror[kind] == true end
 -- NPCs that warp you: their talks count as warps, not menus
-local WARP_NPC = { 'Home Point', 'Survival Guide', 'Waypoint', 'Veridical Conflux', 'Eschan Portal', 'Ethereal Ingress', 'Cavernous Maw' }
+local WARP_NPC = { 'Home Point', 'Survival Guide', 'Waypoint', 'Veridical Conflux', 'Eschan Portal', 'Ethereal Ingress', 'Cavernous Maw',
+    'Diaphanous' }     -- (Sortie's Diaphanous Device / Bitzer / Gadget)
 local function warp_npc(name)
     for _, w in ipairs(WARP_NPC) do if name:find(w, 1, true) then return true end end
     return false
@@ -126,6 +139,26 @@ local function with_spot(step, m)
 end
 
 function mirror.outgoing(id, data, injected)
+    -- my own click while a copy runs (1.16.1): the copy stops and the menu I opened is mine (never hidden)
+    -- A hidden menu still open on the server would refuse it: that one is closed first (Esc) and my click sent right after.
+    -- Returns true to hold my click back for that moment.
+    -- (1.16.2: only a real NPC talk - 0x01A category 0 - or a trade. 0x01A is also every spell, attack and ability: in
+    -- Odyssey CharB's own Haste counted as "you clicked yourself" and cancelled her copy of the Otherworldly Vortex.)
+    local own = (id == 0x01A and #data >= 0x10 and u16(data, 0x0A) == 0) or id == 0x036
+    if busy and not injected and own then
+        own_click_at = clock()
+        if #queue > 0 or expect or ev then h.log('Menu mirror: you clicked yourself: copying stopped') end
+        queue, expect, expect_until, stop_at = {}, nil, -100, clock()
+        local e = ev or last_ev
+        ev, last_ev = nil, nil
+        if e then
+            windower.packets.inject_outgoing(0x05B, cancel_packet(e))
+            local mine = patch(data, 0, string.rep('\0', 4))
+            coroutine.schedule(function() windower.packets.inject_outgoing(id, mine) end, 1)
+            return true
+        end
+        return
+    end
     if injected or not S.mirror or busy then return end
     if (windower.ffxi.get_info() or {}).mog_house then return end       -- (everyone has their own Mog House)
     if id == 0x01A and #data >= 0x10 and u16(data, 0x0A) == 0 then                  -- talk
@@ -171,7 +204,9 @@ end
 -- Returns true to hide the window from this game: only the one our own copied talk / trade opened.
 -- (0x03E buy / sell window, 0x04C auction counter: nothing to copy there, and it would block the alt's screen)
 function mirror.incoming(id, data)
-    if not busy or clock() > expect_until then return end
+    if id == 0x052 then released_at = clock() return end             -- (the server finished a menu step)
+    if id == 0x00A then released_at, last_ev = clock(), nil return end  -- (zoned: no menu is open any more)
+    if not busy or clock() > expect_until or own_click_at > last_step_at then return end
     local new
     if id == 0x034 and #data >= 0x30 then
         new = { npc = u32(data, 0x04), index = u16(data, 0x28), zone = u16(data, 0x2A), menu = u16(data, 0x2C) }
@@ -182,22 +217,61 @@ function mirror.incoming(id, data)
         return true
     elseif id == 0x03E or id == 0x04C then return true end
     if new and new.npc == expect then
+        local m = windower.ffxi.get_mob_by_id(new.npc)
+        new.name = m and m.name
         ev = new
+        last_ev = { id = id, raw = data, npc = new.npc, index = new.index, zone = new.zone, menu = new.menu, name = new.name }
         return true
     end
 end
 
 local function inject(id, data)
     data = patch(data, 0, string.rep('\0', 4))                     -- (the game fills in the header)
+    last_step_at = clock()
     windower.packets.inject_outgoing(id, data)
 end
+
 
 -- our hidden menu is still open on the server: close it (what Esc sends), or this character can't act any more
 local function close_menu()
     local e = ev
     ev = nil
     if not e then return end
-    inject(0x05B, le32(0) .. le32(e.npc) .. le16(0) .. le16(16384) .. le16(e.index) .. le16(0) .. le16(e.zone) .. le16(e.menu))
+    inject(0x05B, cancel_packet(e))
+end
+
+-- After a copy (1.16.1): the server must have finished the menu (0x052 since our last step). If not, Esc (twice at most),
+-- then the menu is shown on this screen to close by hand. Sleeps: runs in the worker, outside pcall.
+local SETTLE = 3
+local function settle()
+    local e = last_ev
+    if not e or last_step_at < 0 then last_ev = nil return end
+    local function wait()
+        local t = clock()
+        while released_at < last_step_at and clock() - t < SETTLE do coroutine.sleep(0.25) end
+        return released_at >= last_step_at
+    end
+    for _ = 1, 2 do
+        if wait() then last_ev = nil return end
+        if last_ev ~= e then return end                          -- (zoned, or a new copy took over)
+        inject(0x05B, cancel_packet(e))
+    end
+    if wait() or last_ev ~= e then last_ev = nil return end
+    last_ev = nil
+    expect, expect_until = nil, -100
+    if windower.packets.inject_incoming and e.raw then pcall(windower.packets.inject_incoming, e.id, e.raw) end
+    h.log(("Menu mirror: %s's menu was still open on the server (that locks this character): it's on screen now, press Escape to close it")
+        :format(e.name or 'the NPC'))
+end
+
+-- //vg mirror unlock: close the last menu hidden here (and stop copying)
+local function unlock()
+    queue, stop_at = {}, clock()
+    local e = ev or last_ev
+    ev = nil
+    if not e then h.log('Menu mirror: no hidden menu known here. Still stuck? Click any NPC and press Escape.') return end
+    inject(0x05B, cancel_packet(e))
+    h.log(("Menu mirror: closed %s's menu"):format(e.name or 'the NPC'))
 end
 
 local function why(text)
@@ -380,11 +454,15 @@ local function worker()
         else
             -- (with a menu open: as long as the leader may take to choose, then it's closed - also when he turned it off)
             local off = not mirror.active() or (stop_at and stop_at >= last)
-            if off or clock() - last > (ev and 120 or 20) then break end
+            -- the leader warped / zoned away while our copy of the menu is open: nothing more will come (1.16.1)
+            local lead = S.leader ~= '' and windower.ffxi.get_mob_by_name(S.leader)
+            local gone = ev and S.leader ~= '' and (not lead or (lead.distance and math.sqrt(lead.distance) > 40))
+            if off or clock() - last > (ev and (gone and 5 or 60) or 20) then break end
             coroutine.sleep(0.25)
         end
     end
     close_menu()
+    settle()
     busy, shop, expect_until = false, nil, -100
 end
 
@@ -431,7 +509,9 @@ end
 function mirror.command(args)
     local a = (args[1] or ''):lower()
     local b = (args[2] or ''):lower()
-    if LABEL[a] then
+    if a == 'unlock' then
+        unlock()
+    elseif LABEL[a] then
         if b == 'on' or b == 'off' then S.mirror[a] = (b == 'on') h.save() end
         h.log(('Copying %s: %s. Copied now: %s'):format(LABEL[a], S.mirror[a] and 'ON' or 'OFF', kinds_text()))
     elseif a == 'follow' then
@@ -447,7 +527,7 @@ function mirror.command(args)
     else
         h.log(('Menu mirror is %s, following copies the leader %s. Copied: %s'):format(mirror.on() and 'ON' or 'OFF',
             S.mirror.follow ~= false and 'ON' or 'OFF', kinds_text()))
-        h.log('  //vg mirror menus|warps|trades|buys|walk on|off   (follow on|off, on|off)')
+        h.log('  //vg mirror menus|warps|trades|buys|walk on|off   (follow on|off, on|off, unlock)')
     end
 end
 

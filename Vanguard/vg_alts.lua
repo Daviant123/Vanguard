@@ -79,6 +79,7 @@ function alts.healer_alarm(player)
         why = ('%s is %d yalms away'):format(worst.name, math.floor(math.sqrt(worst.mob.distance)))
     end
     local text = ('NOT HEALING: %s at %d%%%s'):format(worst.name, worst.hpp, why and (' (' .. why .. ')') or '')
+    if last_sent.noheal and clock() - last_sent.noheal < 20 then return end      -- (1.16.2: once, not every pass)
     h.log(text)
     alert(player, 'noheal', text, 20)
 end

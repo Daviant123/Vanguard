@@ -90,6 +90,7 @@ local watch = { x = nil, y = nil, t = 0, tries = 0, side = 1, good_side = nil, e
 local DETOUR = { { 65, 1.2, 1 }, { 70, 2.5, 1 }, { 70, 5, -1 }, { 70, 8, -1 }, { 135, 2, 1 }, { 75, 12, 1 } }
 safety.MAX_TRIES = #DETOUR
 local REST = 8
+local HELD = { [2] = true, [7] = true, [10] = true, [11] = true, [19] = true, [28] = true }   -- sleep, petrify, stun, bind, sleep, terror
 local STUCK_T, STUCK_RATE = 0.75, 0.8   -- (0.5 s straight after a detour try: still on the same thing?)
 
 -- Called every tick after movement.
@@ -98,6 +99,16 @@ function safety.watch(player)
     -- (a weapon skill or spell keeps us standing: that's not being stuck - "Stuck: stepping around" came 4 s after
     -- nearly every Atonement in his real game)
     if state.no_move_until and clock() < state.no_move_until then watch.x, watch.tries = nil, 0 return end
+    -- (1.16.3, his report 2027-01-01: "when assisting it'll try to run around weirdly") drawing or putting away the
+    -- weapon (engaging / disengaging) holds the character a moment: that was "Stuck" right after nearly every engage,
+    -- a detour into nothing, and a false "way round" learned there. So is being bound, asleep, stunned, petrified,
+    -- terrorized: no moving, not a wall.
+    local st = player and player.status
+    if st ~= watch.status then watch.status, watch.hold_until = st, clock() + 2 end
+    if clock() < (watch.hold_until or 0) then watch.x = nil return end
+    for _, b in ipairs(player and player.buffs or {}) do
+        if HELD[b] then watch.x, watch.tries = nil, 0 return end
+    end
     -- going round it at a slant, and now getting ahead the way it wanted: past the end of it - on just a moment more
     if me and watch.dx and state.unstick_until and clock() < state.unstick_until and clock() - watch.dt0 > 0.6
         and (me.x - watch.dx) * watch.d[1] + (me.y - watch.dy) * watch.d[2] > 0.6 then

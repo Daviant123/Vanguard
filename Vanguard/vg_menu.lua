@@ -290,7 +290,7 @@ function menu.extra(settings)
         song_slots = settings.songs.slots, dummy = settings.songs.dummy, marcato_song = settings.songs.marcato_song,
         clarion_song = settings.songs.clarion_song, aoe_names = settings.songs.aoe_names,
         song_duration = settings.songs.duration, refresh_before = settings.songs.refresh_before, song_party_fix = settings.songs.party_fix,
-        hate_first = settings.geo.hate_first, party_mp = settings.geo.party_mp,
+        hate_first = settings.geo.hate_first, cure_spread = settings.geo.cure_spread ~= false, party_mp = settings.geo.party_mp,
         disengage = settings.assist.disengage, defend = settings.assist.defend, autotarget = settings.assist.autotarget,
         assist = { range = settings.assist.engage_range, switch = settings.assist.switch ~= false, delay = settings.assist.delay or 0,
                    below_hp = settings.assist.below_hp or 100, on_claim = settings.assist.on_claim == true,

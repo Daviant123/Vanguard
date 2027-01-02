@@ -22,7 +22,7 @@ local function clock() return os.clock() end
 local function zone() local i = windower.ffxi.get_info() return i and i.zone or 0 end
 
 paths.LOOK, paths.NEAR, paths.MERGE = 12, 2.5, 3     -- look ahead (yalms), how close the line passes, same spot
-paths.MAX_PER_ZONE, paths.FORGET_DAYS = 200, 60
+paths.MAX_PER_ZONE, paths.FORGET_DAYS, paths.SURE = 200, 60, 3
 
 local spots = {}             -- [zone] = { { sx, sy, dx, dy, bx, by, n, used }, ... }   (mine + everyone's, merged)
 local mine = {}              -- the same, only what this character learned (its own file)
@@ -144,7 +144,7 @@ function paths.failed()
     local e, z = v.e, zone()
     e.n = (e.n or 1) - 2
     for _, o in ipairs(mine[z] or {}) do if math.abs(o.sx - e.sx) < 0.05 and math.abs(o.sy - e.sy) < 0.05 then o.n = e.n end end
-    if e.n <= 0 then
+    if e.n < paths.SURE then            -- (1.16.3: no longer sure enough to be used: forgotten)
         drop(spots, z, e) drop(mine, z, e)
         h.log('A learned way round did not work: forgotten')
     end
@@ -194,7 +194,10 @@ function paths.via(me, target)
     local best, bt
     for _, e in ipairs(list) do
         local rest = state.path_rest and state.path_rest[e]
-        if (not rest or clock() - rest > 10) and ux * e.dx + uy * e.dy > 0.5 then
+        -- (1.16.3: only a way round learned twice at the same spot - n 3 or more. One stuck alone was often nothing
+        -- there at all: an engage, a weapon skill, a Bind - and the character then ran round nothing there every time;
+        -- his 12-30 logs: 275 learned ways round taken, 228 of them ended stuck and forgotten)
+        if (e.n or 1) >= paths.SURE and (not rest or clock() - rest > 10) and ux * e.dx + uy * e.dy > 0.5 then
             local px, py = e.sx - me.x, e.sy - me.y
             local t = px * ux + py * uy                                   -- how far ahead along the way
             -- (ahead, within LOOK - and not far past where it is going: route points are only 4 yalms apart, so a spot

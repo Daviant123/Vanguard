@@ -141,7 +141,12 @@ end
 -- speed; spacing them by distance keeps the remembered path as long as before: ~200 yalms in 100 crumbs). When the
 -- list is full the oldest crumb goes, but the last few of the previous zone stay (the zone-line follow needs them).
 local CRUMB_GAP, CRUMB_MAX, KEEP_OLD_ZONE = 2, 100, 5
-party.WARP_JUMP, party.WARP_WAIT = 40, 90
+party.WARP_JUMP, party.WARP_WAIT, party.POS_FRESH = 40, 90, 5
+
+-- A new leader: the old one's path and warp are not his (1.16.2)
+function party.leader_changed()
+    state.crumbs, state.leader_warp, state.leader_pos_at = {}, nil, nil
+end
 function party.on_pos(player, from, x, y, z, zone)
     if S.leader == '' or from:lower() ~= S.leader:lower() then return end
     state.crumbs = state.crumbs or {}
@@ -152,8 +157,18 @@ function party.on_pos(player, from, x, y, z, zone)
     -- zone), or (on_warped) it zoned right after an NPC menu. The alts then don't run the path into the
     -- crystal / device: they wait, and with menu mirroring on they take the same warp (vg_mirror).
     -- (a zone change is told by the leader itself: vg_warped, see on_warped - a zone line is followed as before)
+    -- (1.16.2, his Odyssey run 2027-01-01: "CharC used a warp" four times with no warp, CharB standing still up to
+    -- 90 s each time. A jump only counts when the leader's last position came in moments ago; after a gap (positions
+    -- not sent while nobody followed her, a reload...) the old path is just old: dropped, and following goes on.)
+    local fresh = state.leader_pos_at and clock() - state.leader_pos_at < party.POS_FRESH
+    state.leader_pos_at = clock()
     if last and last.zone == zone and math.abs(last.x - x) + math.abs(last.y - y) > party.WARP_JUMP then
-        state.leader_warp = { at = clock(), zone = zone, from = last.zone, x = x, y = y }
+        if fresh then
+            state.leader_warp = { at = clock(), zone = zone, from = last.zone, x = x, y = y }
+        else
+            state.crumbs = {}
+            c, last = state.crumbs, nil
+        end
     end
     state.leader_zone = zone
     if last and last.zone == zone and math.abs(last.x - x) + math.abs(last.y - y) < CRUMB_GAP then return end
@@ -230,6 +245,12 @@ function party.warp_wait(player, me, zone)
     local lw = state.leader_warp
     if not lw or not (S.modules and S.modules.follow) or (S.leader or '') == '' then return false end
     if clock() - lw.at > party.WARP_WAIT then state.leader_warp = nil return false end
+    -- (1.16.2: the leader is right here to be seen, close by, a couple of seconds on: no warp after all - follow)
+    local lm = h.leader_mob(player)
+    if lm and lm.distance and clock() - lw.at > 2 and math.sqrt(lm.distance) < (tonumber(S.follow.max_distance) or 40) then
+        state.leader_warp = nil
+        return false
+    end
     local c = state.crumbs or {}
     local lp = c[#c]
     -- (the leader's spot seen after the warp is near again: follow as usual)

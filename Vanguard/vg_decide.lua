@@ -344,6 +344,8 @@ local function do_geo(player)
             return use_ja(fc, '<me>')
         end
     end
+    -- 2+ mobs: a cure on whoever most of them attack puts us on all their hate lists, so the enemy bubble works on each
+    if support.geo_spread(player) then return true end
     -- Entrust: "Indi-Spell>Member" - kept up like our own Indi, in and out of fights (it was only done in a fight, so
     -- each fight started without it), and only with the member alive within 20' (Entrust used to go off for a member
     -- out of range and the Indi then failed - a 10-minute ability wasted; 2026-10-19 GEO round)

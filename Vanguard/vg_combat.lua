@@ -498,7 +498,10 @@ function combat.assist(player)
         local t = windower.ffxi.get_mob_by_target('t')
         local bt = windower.ffxi.get_mob_by_target('bt')
         -- /attack sent, not engaged yet: wait (a new try after 3 s)
-        if e and e.step == 'attack' and clock() - e.sent < 3 + (e.slow and ASSIST_WAIT or 0) then return false end
+        -- (1.16.2: 2 s, or the measured lag: in Odyssey the first /attack often didn't take and the second went 3 s
+        -- later - about 5 s to join each fight)
+        local again = math.max(2, lag_wait('attack', 3) + 0.75)
+        if e and e.step == 'attack' and clock() - e.sent < again + (e.slow and ASSIST_WAIT or 0) then return false end
         if t and t.id == lt.id then
             if e and e.step == 'assist' then lag_add('assist', clock() - e.sent) end
             return send_attack(lt, 'input /attack <t>', (e and e.step == 'assist') and '' or ' (already targeted)')

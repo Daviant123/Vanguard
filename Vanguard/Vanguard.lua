@@ -1,6 +1,6 @@
 _addon.name = 'Vanguard'
 _addon.author = 'Daviant'
-_addon.version = '1.15.1'
+_addon.version = '1.16.3'
 _addon.commands = {'vanguard', 'vg'}
 
 --[[
@@ -272,11 +272,12 @@ local defaults = {
               slots = 0, dummy = '', marcato_song = '', clarion_song = '', aoe_names = '' },
     -- entrust = 'Indi-Spell>Member'. full_circle_range = recall luopan when target is this far from it.
     -- entrust = 'auto' for Indi-Haste/Fury on the leader; hate_first = Dia before a Geo debuff;
+    -- cure_spread (1.16.0) = with 2+ mobs, a Cure on whoever most of them attack (the bubble then works on all of them);
     -- party_mp = Radial Arcana when 2+ members are under this MP%
     -- indi_engaged (1.3.0, audit 2.6): my own Indi only while the party fights (off = always, as before)
     -- enemy_of (1.4.0, Maru-gun audit 2.3; '' = off): an enemy Geo bubble goes on the mob this party member (the tank)
     -- is fighting - read from the game, no /assist needed - instead of my battle target
-    geo = { indi = '', geo = '', geo_target = 'bt', entrust = '', full_circle_range = 15, hate_first = true, party_mp = 40,
+    geo = { indi = '', geo = '', geo_target = 'bt', entrust = '', full_circle_range = 15, hate_first = true, cure_spread = true, party_mp = 40,
             indi_engaged = false, enemy_of = '',
             -- shift (1.5.0; 0 = off): a party Geo bubble lands this many yalms (at most 8) from its target toward
             -- shift_to ('mob' = the battle target, 'leader'), so it covers the fighters while the Geomancer stays
@@ -586,10 +587,16 @@ local function cast(spell, target, why)
     -- interrupted" over and over, Cure VI interrupted 2 s after it was sent with CharB at 55 %). Stop, keep still, and
     -- cast on the next pass - about half a second instead of losing the cast time and starting over.
     if now() - (state.moved_at or 0) < STAND_BEFORE_CAST then
+        -- (1.16.2: once per pass - every other spell on the list tried in the same pass logged it too: 244 lines of
+        -- "stopping to cast Haste" in one Odyssey run - and in the log at most every 5 s)
+        local again = state.stand_wait and now() - state.stand_wait < 0.05
         stop_running()
         state.casting_until = math.max(state.casting_until or 0, now() + 0.8)     -- (no walking off again meanwhile)
         state.stand_wait = now()                       -- (callers: "not sent yet, I am stopping for it" - not a refusal)
-        waiting('stopping to cast ' .. spell.en)
+        if not again then
+            state.why = 'stopping to cast ' .. spell.en
+            if now() - (state.stand_logged or -100) > 5 then state.stand_logged = now() waiting(state.why) end
+        end
         return false
     end
     if strat.before_cast(spell, target, why) then return true end      -- a stratagem first; the spell follows
@@ -812,7 +819,9 @@ local function run_toward(me, mob)
     local wp = nav.next_point(me, mob)
     if wp then mob = wp end
     -- 1.7.5: a spot it got stuck at before lies ahead on this line: the learned way round first (vg_paths)
-    local via = paths.via(me, mob)
+    -- (1.16.3: with the zone's map in use, the map's way is the way - a learned way round on top of it only added
+    -- turns; learned ways round are for zones with no map)
+    local via = not wp and paths.via(me, mob)
     if via then mob = via end
     local dx, dy = mob.x - me.x, mob.y - me.y
     local len = math.sqrt(dx * dx + dy * dy)
@@ -1508,7 +1517,8 @@ end
 
 windower.register_event('outgoing chunk', function(id, original, modified, injected, blocked)
     if blocked then return end
-    mirror.outgoing(id, modified or original, injected)          -- (read only: told to the others)
+    -- (read only: told to the others; true = my own click held back a moment while a hidden copied menu is closed, 1.16.1)
+    if mirror.outgoing(id, modified or original, injected) then return true end
     if id == 0x01A and not injected then
         local out = geo_shift(modified or original)
         if out then return out end
@@ -1755,6 +1765,7 @@ local function note_next_action(what)
     if settings.cast.log_gap then bridge.log(('gap %.2fs %s>%s'):format(gap, cd.en, what and what.en or '?')) end
 end
 
+local MY_ANIM = { [3] = 2, [4] = 1, [6] = 1.5, [7] = 3, [8] = 1, [11] = 2, [13] = 1.5, [14] = 1.5, [15] = 1.5 }
 windower.register_event('action', function(act)
     local player = windower.ffxi.get_player()
     if not player then return end
@@ -1764,6 +1775,11 @@ windower.register_event('action', function(act)
     stats.on_action(act, player, res)             -- (the combat report: chains, bursts, dispels, resists - 2.8)
     dancer.on_action(act, player)                 -- (a Step's Daze level on the mob, 1.7.0)
     share.on_action(act, player.id, res.spells)   -- (another player's cure on its way: not cured twice, 1.11.0)
+    -- (1.16.3) my own weapon skill / spell / ability, whoever sent it (EasyFarm, GearSwap, him): its animation keeps me
+    -- standing - not "stuck" (vg_safety). Half his "Stuck: going around it" lines came right after one.
+    if act.actor_id == player.id and MY_ANIM[act.category] then
+        state.no_move_until = math.max(state.no_move_until or 0, now() + MY_ANIM[act.category])
+    end
     -- Sortie: Degei / Aita's TP moves, and a proc element landing on them (anyone's spell)
     if act.category == 11 then
         local am, ab = windower.ffxi.get_mob_by_id(act.actor_id), res.monster_abilities[act.param]
@@ -2242,8 +2258,10 @@ windower.register_event('addon command', function(cmd, ...)
     elseif cmd == 'toggle' then
         windower.send_command('vg ' .. (settings.enabled and 'off' or 'on'))
     elseif cmd == 'leader' then
+        local was = settings.leader
         settings.leader = args[1] or ''
         if settings.leader:lower() == 'none' then settings.leader = '' end
+        if (was or ''):lower() ~= settings.leader:lower() then party.leader_changed() end
         store.save(settings)
         log('leader: ' .. (settings.leader ~= '' and settings.leader or 'none'))
         profiles.send_profile()

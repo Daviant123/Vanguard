@@ -345,6 +345,58 @@ function support.geo_hate(player, spell, mob)
     return false
 end
 
+-- More than one mob (1.16.0, his ask 2027-01-01: "does vanguard understand how to get hate on all mobs so the geo bubble
+-- applies? usually the best method is to cast cure on whoever has hate on the most monsters"): an enemy bubble only
+-- works on a mob whose hate list has the GEO on it. A cure on a party member puts the healer on the hate list of every mob
+-- that member has enmity with, so with 2+ mobs on the party and one the GEO isn't on yet, the smallest Cure goes on the
+-- member the most of those mobs are attacking (m.target_index: the hate list itself can't be seen). One cure is enough
+-- (his words: "only one cure is required unless more monsters are added to the total hate list": the tank is on every
+-- mob's list, also one hitting someone else now): every mob on the party then counts as done, and the next cure only
+-- comes when a new mob joins. geo.cure_spread (on); needs Cure (GEO/WHM, /RDM, /SCH); only with an enemy luopan out.
+local SPREAD_CURES = { 'Cure', 'Cure II', 'Cure III', 'Cure IV' }
+function support.geo_spread(player)
+    if S.geo.cure_spread == false or player.main_job ~= 'GEO' then return false end
+    if player.status ~= 0 and player.status ~= 1 then return false end
+    local spell = util.spell(S.geo.geo or '')
+    if not spell or not util.targets(spell, 'Enemy') or util.targets(spell, 'Self') then return false end
+    if not windower.ffxi.get_mob_by_target('pet') then return false end           -- (the luopan isn't out yet)
+    if h.recently('geo_spread', 3) then return false end
+    state.geo_hate = state.geo_hate or {}
+    -- party members by index, and how to target each with a spell (<pN>: names with spaces don't work)
+    local p, who = windower.ffxi.get_party() or {}, {}
+    for i = 0, 5 do
+        local m = p['p' .. i]
+        if m and m.mob and m.mob.index and (m.mob.hpp or 0) > 0 then
+            who[m.mob.index] = { target = i == 0 and '<me>' or ('<p' .. i .. '>'), name = m.name or m.mob.name, mob = m.mob, new = {}, all = {} }
+        end
+    end
+    local total, best, fresh, seen = 0, nil, 0, {}
+    for _, m in pairs(windower.ffxi.get_mob_array() or {}) do
+        local w = m.spawn_type == 16 and m.status == 1 and (m.hpp or 0) > 0 and m.valid_target ~= false and who[m.target_index]
+        if w and util.dist(m) <= 30 then
+            total = total + 1
+            w.all[#w.all + 1] = m.id
+            seen[#seen + 1] = m.id
+            if not state.geo_hate[m.id] then w.new[#w.new + 1] = m.id fresh = fresh + 1 end
+        end
+    end
+    if total < 2 or fresh == 0 then return false end                -- one mob: Dia on it does the job (geo_hate)
+    -- the member most mobs attack (the tank), ties: the most new ones
+    for _, w in pairs(who) do
+        if #w.all > 0 and util.dist(w.mob) <= 20 and (not best or #w.all > #best.all or (#w.all == #best.all and #w.new > #best.new)) then best = w end
+    end
+    if not best then return false end
+    if h.silenced(player) then return false end
+    for _, name in ipairs(SPREAD_CURES) do
+        if h.try_cast(name, best.target, ('on the hate list of %d mobs (%s)'):format(total, best.name or '?'), player) then
+            h.mark('geo_spread')
+            for _, id in ipairs(seen) do state.geo_hate[id] = true end     -- (one cure for the whole pull)
+            return true
+        end
+    end
+    return false
+end
+
 -- Hate spell per new mob (1.3.0, CurePlease audit 2.8, its "auto target" F66), any job: a healer standing back is on
 -- no mob's hate list, so the mob's first move can be on whoever it likes and a GEO's bubble or a -na doesn't count.
 -- assist.hate_spell ('' = off): once per new battle target, when the leader engages it (or I do, when I lead), that

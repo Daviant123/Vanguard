@@ -79,9 +79,30 @@ local function party_low(player, members)
     return false
 end
 
-local function na_held(spell_en, m)
+-- An Erase-type ailment that comes straight back (1.16.2, his Odyssey run 2027-01-01: "Erase -> Darklcy (Dia)" four
+-- times in 16 s, plus Accession on it five times, while Lilmagic sat at 45 %): a mob or the area puts it back at once.
+-- Removed twice on the same member within BACK_SECS: that ailment on that member is left alone for BACK_HOLD s.
+local BACK_SECS, BACK_HOLD = 30, 60
+function mages.na_back_held(what, m)
+    local b = what and state.na_back and state.na_back[what:lower() .. '>' .. (m.name or ''):lower()]
+    return b ~= nil and (b.hold or 0) > clock()
+end
+function mages.na_sent(spell_en, what, name)
+    if spell_en ~= 'Erase' or not what or not name then return end
+    state.na_back = state.na_back or {}
+    local key = what:lower() .. '>' .. name:lower()
+    local b = state.na_back[key]
+    if not b or clock() - b.at > BACK_SECS then b = { n = 0, at = clock() } state.na_back[key] = b end
+    b.n = b.n + 1
+    if b.n >= 2 then
+        b.hold, b.n, b.at = clock() + BACK_HOLD, 1, clock() + BACK_HOLD   -- (after the minute: one try; back again -> held again)
+        h.log(('%s keeps coming back on %s: not erasing it for a minute'):format(what, name))
+    end
+end
+
+local function na_held(spell_en, m, what)
     local hold = state.na_hold and state.na_hold[spell_en .. '>' .. (m.name or ''):lower()]
-    return hold ~= nil and hold > clock()
+    return (hold ~= nil and hold > clock()) or mages.na_back_held(what, m)
 end
 
 -- Divine Seal is up and someone is under mages.aoe_na_hpp: it stays for the Curaga. No -na then (AoE or single:
@@ -103,12 +124,14 @@ function mages.aoe_na(player, status_ids, members)
         -- (Erase only above 40 % MP: the mobs put those back at once, the MP is for cures - CharB 2026-11-21)
         local low_mp = ((player.vitals or {}).mpp or 100) < 40
         if (entry[2] ~= 'Erase' and entry[2] ~= 'Esuna' or (entry[2] == 'Erase' and job == 'WHM')) and not (low_mp and entry[2] == 'Erase') then
-            local who, count = nil, 0
+            local who, count, names = nil, 0, nil
             for _, m in ipairs(members) do
                 local bl = h.buffs_of(m, player)
-                if bl and m.hpp > 0 and util.has_buff(bl, entry[1]) and not na_held(entry[2], m) then
+                if bl and m.hpp > 0 and util.has_buff(bl, entry[1]) and not na_held(entry[2], m, entry[3]) then
                     count = count + 1
                     who = who or m
+                    names = names or {}
+                    names[#names + 1] = m.name
                 end
             end
             local spell = util.spell(entry[2])
@@ -117,6 +140,7 @@ function mages.aoe_na(player, status_ids, members)
                 for _, ja_name in ipairs({ 'Divine Seal', 'Accession' }) do
                     if has(player.buffs, ja_name) then
                         if h.cast(spell, tgt, ('%s on %d members (%s)'):format(entry[3], count, ja_name)) then
+                            for _, n in ipairs(names or {}) do mages.na_sent(entry[2], entry[3], n) end
                             h.mark('aoe_na_seal')     -- (the party list lags the -na: no new seal right after it)
                             return true
                         end
