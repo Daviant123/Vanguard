@@ -18,6 +18,11 @@ local util = require('vg_util')
 local stealth = {}
 local S, state, h
 local running = false
+local started_at = 0
+-- (1.19.3 audit: the caster's whole Vanguard waits while this runs - Vanguard.lua tick. If the coroutine ever died
+-- mid-way (an error can't be caught around coroutine.sleep: no yield inside pcall), `running` would stay true and the
+-- character would stand idle for good. The longest the sequence can take is about 60 s: after MAX_SECS it counts as over.)
+local MAX_SECS = 75
 
 local function clock() return os.clock() end
 local SNEAK, INVIS = 137, 136
@@ -142,12 +147,19 @@ function stealth.start()
         end
         return
     end
-    running = true
+    running, started_at = true, clock()
     h.log('Sneak + Invisible: Accession -> Sneak, Accession -> Invisible')
     coroutine.schedule(sequence, 0)
 end
 
-function stealth.running() return running end
+function stealth.running()
+    if running and clock() - started_at > MAX_SECS then
+        running = false
+        state.busy_until, state.casting_until = clock(), clock()
+        h.log('Sneak + Invisible: took too long - stopped, back to normal')
+    end
+    return running
+end
 
 -- //vg sneakinvis [name] (//vg si)
 function stealth.command(player, who)

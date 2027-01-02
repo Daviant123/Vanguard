@@ -1,6 +1,6 @@
 _addon.name = 'Vanguard'
 _addon.author = 'Daviant'
-_addon.version = '1.19.2'
+_addon.version = '1.19.3'
 _addon.commands = {'vanguard', 'vg'}
 
 --[[
@@ -1379,9 +1379,19 @@ local function tick()
     -- 1.18.1 (his request 2027-01-01: "if invisible is on while running, vanguard shouldnt drop the invisible"): with
     -- Invisible up and nobody in the party fighting, it keeps following but casts, uses and summons nothing (a spell,
     -- ability, item, trust or /attack takes Invisible off). It acts again once a fight starts or Invisible wears off.
-    if player.status == 0 and util.has_buff(player.buffs, 69) and not decide.party_engaged(player) then
+    -- (1.19.3 audit: a member under 40% HP - hit while running - still gets a cure: Invisible isn't worth a KO)
+    local dying = false
+    if player.status == 0 and util.has_buff(player.buffs, 69) then
+        for _, m in ipairs(party_members(20)) do if (m.hpp or 100) > 0 and (m.hpp or 100) < 40 then dying = true end end
+    end
+    if player.status == 0 and util.has_buff(player.buffs, 69) and not dying and not decide.party_engaged(player) then
         if not state.invis_hold then state.invis_hold = true log('Invisible is on: no spells or abilities until a fight starts') end
         alts.mount_sync(player)
+        return
+    end
+    if dying then                                                     -- (only the cure, nothing else)
+        state.invis_hold = nil
+        heal.do_heal(player)
         return
     end
     state.invis_hold = nil
@@ -1649,9 +1659,15 @@ end)
 -- woken pass.
 local JA_REFUSED = { [71] = true, [87] = true, [88] = true, [94] = true, [155] = true, [428] = true, [661] = true,
                      [665] = true, [78] = true, [198] = true, [328] = true }
-local function ja_answered(id)
+-- (the refusals that say the ability itself can't be used now - not "too far away" or "wait longer", which pass)
+local JA_CANT = { [71] = true, [87] = true, [88] = true, [155] = true, [428] = true, [661] = true, [665] = true }
+local function ja_answered(id, msg)
     local lj = state.last_ja
     if not lj then return false end
+    -- (a refusal of the ability just sent: twice within a minute and it is held a minute, vg_util)
+    if not id and msg and JA_CANT[msg] and now() - lj.at <= 3 and util.note_refused(lj.id) then
+        log(("%s isn't going off (the game refuses it): leaving it for a minute"):format(lj.en))
+    end
     if now() - lj.at > 3 or (id and id ~= lj.id) then
         if now() - lj.at > 3 then state.last_ja = nil end
         return false
@@ -1749,7 +1765,7 @@ windower.register_event('action message', function(actor_id, target_id, actor_in
     stats.on_message(actor_id, target_id, message_id, p1, p2)
     local me = windower.ffxi.get_player()
     -- "Unable to use job ability" / "You must wait longer" / too far...: the ability we just sent isn't coming (1.2)
-    if me and actor_id == me.id and JA_REFUSED[message_id] then ja_answered(nil) end
+    if me and actor_id == me.id and JA_REFUSED[message_id] then ja_answered(nil, message_id) end
     if me and actor_id == me.id and MA_REFUSED[message_id] then ma_refused(me) end
     if me and actor_id == me.id and WS_REFUSED[message_id] then ws_refused() end
     if me and actor_id == me.id and settings.modules.triggers then triggers.on_message(message_id) end   -- (a reaction refused)

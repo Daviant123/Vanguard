@@ -329,8 +329,27 @@ function util.ability_known(ja)
     return false
 end
 
+-- 1.19.3 (audit 2027-01-01: CharB GEO/SCH sent /ja "Light Arts" every 5 s for 25 minutes, refused each time):
+-- an ability the game refused twice within a minute is held for a minute (util.note_refused, from the refusal message)
+-- - every user of ability_ready then leaves it alone instead of sending it over and over.
+local refused, held = {}, {}
+function util.note_refused(ja_id, name)
+    if not ja_id then return false end
+    local t = os.clock()
+    local r = refused[ja_id]
+    if r and t - r < 60 then
+        held[ja_id] = t + 60
+        refused[ja_id] = nil
+        return true                                  -- (now held: the caller says so once)
+    end
+    refused[ja_id] = t
+    return false
+end
+function util.ability_held(ja) return ja and held[ja.id] ~= nil and os.clock() < held[ja.id] end
+
 function util.ability_ready(ja)
     if not ja or not util.ability_known(ja) then return false end
+    if util.ability_held(ja) then return false end
     local recasts = windower.ffxi.get_ability_recasts()
     local r = recasts[ja.recast_id]
     return r == nil or r == 0

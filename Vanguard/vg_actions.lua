@@ -531,6 +531,10 @@ local function buff_up(a, buffs)
     elseif a.kind == 'roll' then
         id = util.buff_id(a.name)
     end
+    -- (1.19.3: Addendum: White / Black is Light / Dark Arts plus more - with it up, Light / Dark Arts must not be used:
+    -- the game refuses it, and the "Light Arts" ability was sent every 5 s for 25 minutes)
+    if id == 358 and util.has_buff(buffs, 401) then return true end
+    if id == 359 and util.has_buff(buffs, 402) then return true end
     return id ~= nil and util.has_buff(buffs, id)
 end
 

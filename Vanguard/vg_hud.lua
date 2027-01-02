@@ -185,7 +185,7 @@ function hud.mouse(mtype, x, y)
         for k, n in ipairs(list) do if n == cur then i = k end end
         S.hud.stealth_by = list[i % #list + 1]
         if h.save then h.save() end
-        h.log('Sneak + Invisible: done by ' .. S.hud.stealth_by)
+        h.log('Sneak + Invisible: ' .. S.hud.stealth_by .. ' will cast it')
         hud.draw_buttons()
         return true
     end
