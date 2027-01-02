@@ -237,3 +237,35 @@ func TestAutoProfileKeepsChanges(t *testing.T) {
 		t.Error("on another job the WHM profile is no longer kept saved")
 	}
 }
+
+// Save all (2.13.0, his ask 2027-01-02): every connected character, each into its "load by itself" profile for its job,
+// else "<Name> <JOB>".
+func TestProfileSaveAll(t *testing.T) {
+	h := testHub(t)
+	fakeChar(t, h, "CharB", "WHM", map[string]any{"job": "WHM", "profile": "role=healer|ws="})
+	fakeChar(t, h, "CharC", "BRD", map[string]any{"job": "BRD", "profile": "role=support|ws="})
+	writeAuto(map[string]map[string]string{"CharB": {"WHM": "Odyssey healer"}})
+	rec := httptest.NewRecorder()
+	h.handleProfiles(rec, httptest.NewRequest("GET", "/api/profiles?do=saveall", nil))
+	if _, err := os.Stat(profilePath("WHM", "Odyssey healer")); err != nil {
+		t.Errorf("CharB goes into its load-by-itself profile: %v (%s)", err, rec.Body.String())
+	}
+	if _, err := os.Stat(profilePath("BRD", "CharC BRD")); err != nil {
+		t.Errorf("CharC (no load-by-itself profile) goes into \"CharC BRD\": %v (%s)", err, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "error") {
+		t.Errorf("nothing failed, but: %s", rec.Body.String())
+	}
+	var back struct{ Saved []string }
+	json.Unmarshal(rec.Body.Bytes(), &back)
+	if len(back.Saved) != 2 {
+		t.Errorf("the reply lists both, got %v", back.Saved)
+	}
+	// nobody connected
+	h2 := testHub(t)
+	rec = httptest.NewRecorder()
+	h2.handleProfiles(rec, httptest.NewRequest("GET", "/api/profiles?do=saveall", nil))
+	if !strings.Contains(rec.Body.String(), "no character is connected") {
+		t.Errorf("with nobody connected it says so, got %s", rec.Body.String())
+	}
+}

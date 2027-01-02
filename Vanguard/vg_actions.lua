@@ -602,10 +602,14 @@ local function conditions_ok(a, ctx)
         local g = ctx.settings.geo or {}
         local sp = (g.geo or '') ~= '' and util.spell(g.geo)
         if not ctx.settings.modules.geo or not sp or not util.spell_ready(sp, p) or ctx.silenced(p) then return false end
+        if util.has_buff(p.buffs, 569) then return false end       -- (already up: the luopan goes next)
         if util.targets(sp, 'Enemy') then                       -- enemy bubbles always go on the mob
             local bt = ctx.battle_target()
             if not bt or util.dist(bt) > 21.5 then return false end     -- no mob, or out of casting range
         end
+        -- 1.19.5: not before the luopan itself may go down (it was used on a mob still being pulled in)
+        local sup = package.loaded.vg_support
+        if sup and sup.geo_wait and sup.geo_wait(p, sp) then return false end
     end
     if a.pet_hpp_below then                                       -- e.g. Life Cycle only for a luopan running low
         local pet = windower.ffxi.get_mob_by_target('pet')
@@ -653,7 +657,12 @@ local function try(a, ctx, ja_set, profile)
     end
     if a.once and mob and ctx.state.action_once[a.id] == mob.id then return false end
     if (a.buff or a.buff_any or a.kind == 'roll' or (a.kind == 'ma' and buffs)) and buff_up(a, buffs) then
-        return false
+        -- 1.19.6: a party-area buff on me (Protectra V...) is up on me, but a party member close by lacks it: cast it
+        local sp = a.kind == 'ma' and buffs == p.buffs and util.party_area_buff(a.name) and util.spell(a.name)
+        local id = sp and (a.buff and util.buff_id(a.buff) or sp.status)
+        if not (id and ctx.party_members and ctx.buffs_of and #util.area_missing(p, id, ctx.party_members, ctx.buffs_of) > 0) then
+            return false
+        end
     end
 
     local done = false

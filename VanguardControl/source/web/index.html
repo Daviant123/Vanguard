@@ -367,7 +367,8 @@ function setView(v) { viewMode = v; try { localStorage.setItem("vg.view", v); } 
 const ENFEEBLERS = { RDM: true, BLM: true, SCH: true, BRD: true, GEO: true };     // (their Enfeebles tab stays in Simple view)
 function viewTabs(all, p) {
   if (viewMode !== "simple") return all;
-  return all.filter(t => !(SIMPLE_HIDE[t.id] && !(t.id === "debuffs" && (ENFEEBLERS[(p || {}).job] || ((p || {}).menu || {}).can_burst)))
+  return all.filter(t => !(SIMPLE_HIDE[t.id] && !(t.id === "debuffs" && (ENFEEBLERS[(p || {}).job] || ((p || {}).menu || {}).can_burst
+    || (SLEEPERS.includes((p || {}).job) && arr(((p || {}).menu || {}).sleeps).length))))   // (1.19.5: Crowd control lives there now)
     && !(t.id === "heal" && t.label === "Recovery"));
 }
 function setTab(t) { tab = t; try { localStorage.setItem("vg.tab", t); } catch (e) {} bodyKey = headKey = ""; render(); if (t === "farm") radarPoll(); if (t === "chat") chatPoll(); }
@@ -660,6 +661,7 @@ function renderProfBar(p) {
       : `<option value="">no ${esc(job)} profiles yet</option>`}</select>
     <button onclick="profLoad()" ${mine.length ? "" : "disabled"}>Load</button>
     <button onclick="profSave()">Save as…</button>
+    <button onclick="profSaveAll()" title="Saves every connected character's setup now: each into its 'Load by itself' profile for the job it's on, or into '<Name> <JOB>' when it has none">Save all</button>
     <button onclick="profDelete()" ${mine.length ? "" : "disabled"}>Delete</button>
     <button onclick="profExport()" ${mine.length ? "" : "disabled"} title="Save this profile as a file to send a friend">Export…</button>
     <button onclick="profDo('do=import')" title="Add a profile file a friend sent you">Import…</button>
@@ -673,6 +675,10 @@ function profSave() {
   const job = (chars[selected].profile || {}).job || "";
   const n = prompt(`Save ${selected}'s ${job} setup as profile:`, profPick() || `${selected} ${job}`);
   if (n && n.trim()) profDo(`do=save&char=${encodeURIComponent(selected)}&name=${encodeURIComponent(n.trim())}`);
+}
+// 2.13.0 (his ask 2027-01-02: "also do add a save all"): every connected character at once (the log says what went where)
+function profSaveAll() {
+  if (confirm("Save every connected character's setup now?\n\nEach goes into its 'Load by itself' profile for the job it's on, or into '<Name> <JOB>' when it has none (an older save there is replaced).")) profDo("do=saveall");
 }
 function profExport() { const n = profPick(), job = (chars[selected].profile || {}).job; if (n) profDo(`do=export&job=${job}&name=${encodeURIComponent(n)}`); }
 function profDelete() {
@@ -835,8 +841,6 @@ function jobExtras(p) {
       "My own Indi spell is put up only while I, the leader or a party member is fighting. One already up is left to wear off. Default: off (always kept up).") : ""}
     ${chk("Entrust Indi-Haste / Indi-Fury to the leader automatically", lc((p.config || {}).entrust) === "auto", set("geo.entrust", "auto"), "menu entrust none")}
     <div class="sliders">${slider("Radial Arcana when 2+ members are under", "geo.party_mp", x.party_mp ?? 40, 0, 80, 5)}</div></div>`);
-  if (["RDM", "BLM", "BRD", "SCH", "GEO", "WHM"].includes(job)) out.push(`<div class="box"><h3>Crowd control</h3>
-    ${chk("Sleep extra mobs that attack the party (not the leader's target)", x.sleep, "sleep on", "sleep off")}</div>`);
   return out.length ? `<div class="cols">${out.join("")}</div>` : "";
 }
 
@@ -2122,6 +2126,7 @@ function buffsTab(p) {
       </tbody></table></div>` : ""}
     <div class="hint">Recast: "when it wears off" waits until it's gone; "30 s before" casts it again while 30 seconds are left, so it never drops.
       On yourself the game's own timers are used; on others the time since it landed and how long it lasted last time (learned, shown as "lasts").
+      Party buffs cast on yourself (Protectra, Shellra, a White Mage's -ra Bar spells, Boost-, Auspice) are also cast again when a party member within 10' is missing it - raised, just arrived or out of range last time.
       Only the highest tier known is shown (Red Mage enspells: every tier). Job abilities like Composure or Light Arts are on the Combat tab.</div>
   </div>`;
 }
@@ -2139,9 +2144,23 @@ function debuffsTab(p) {
       ${arr(m.debuffs).map(sp => chk(sp, on.includes(lc(sp)), `menu debuff on ${sp}`, `menu debuff off ${sp}`)).join("")}
     </div></div>
     <div class="row"><label class="field">If resisted, retry ${sel("set debuff.retries ", [0,1,2,3].map(n => ({v: String(n), l: n === 0 ? "Never" : n + (n === 1 ? " time" : " times")})), String(cfg.debuff_retries ?? 1))}</label></div>` : ""}
+    ${crowdBox(p)}
     ${enfeeblerBox(p)}
     ${charmBox(cfg.charm)}
     <div class="hint">Sleep spells are left out of the list above on purpose so the battle target is never put to sleep.</div>
+  </div>`;
+}
+
+// Crowd control (1.19.5: moved here from the Combat tab - his ask 2027-01-02 "move this to the enfeebling tab")
+const SLEEPERS = ["RDM", "BLM", "BRD", "SCH", "GEO", "WHM"];
+function crowdBox(p) {
+  const x = (p.config || {}).extra || {};
+  if (!SLEEPERS.includes(p.job || "") || x.sleep === undefined) return "";
+  const c = (p.config || {}).crowd;                          // (sent next to config.charm, not in extra)
+  return `<div class="box"><h3>Crowd control</h3>
+    ${chk("Sleep extra mobs that attack the party (not the leader's target)", !!x.sleep, "sleep on", "sleep off",
+      "A mob fighting the party that isn't the leader's target is put to sleep with the sleeps ticked below. It comes right after raise, cures and status cures - before songs, enfeebles and the rest. Undead are left alone (Sleep doesn't work on them), and a mob that can't be slept is told to the others. Default: off.")}
+    ${c && arr(c.available).length ? sleepList(c, "sleep", "the mob", "(Not picked yet: automatic - Horde Lullaby / Sleepga first when 2 or more extra mobs, else one at a time.)", "Automatic") : ""}
   </div>`;
 }
 
@@ -2196,23 +2215,29 @@ function enfeeblerBox(p) {
 
 // His request 2026-11-21: "auto sleep charmed people in the party ... let me choose which sleep and if that job has
 // multiple sleeps i should be able to select multiple and prioritize multiple". Saved per job.
-function charmBox(c) {
-  if (!c || !arr(c.available).length) return "";
+// The sleeps to use, ticked and in order (the charm box's list; 1.19.6 Crowd control uses the same one - his ask 2027-01-02
+// "give me the option to select which spell is used just like it is used for charm. use the same setup").
+// prefix: the command ("charmsleep" / "sleep"); who: what it goes on, for the tags; auto: the hint while nothing is picked
+function sleepList(c, prefix, who, auto, resetLabel) {
   const cur = arr(c.order), rest = arr(c.available).filter(s => !cur.includes(s));
-  const setCmd = list => "charmsleep " + (list.length ? "set " + list.join(",") : "none");
+  const setCmd = list => prefix + " " + (list.length ? "set " + list.join(",") : "none");
   const move = (i, j) => { const l = cur.slice(); [l[i], l[j]] = [l[j], l[i]]; return setCmd(l); };
   const AREA = ["Sleepga", "Sleepga II", "Horde Lullaby", "Horde Lullaby II"], NEAR_ME = {"Sheep Song": 6, "Soporific": 6, "Yawn": 10, "Dream Flower": 10};
   const tag = s => / \+ Manifestation$/.test(s) ? ` <span class="btag" title="Scholar: Dark Arts and Manifestation first, so the sleep hits everything around the target (more MP and recast; uses a stratagem)">area, Scholar</span>`
-    : NEAR_ME[s] ? ` <span class="btag" title="Blue Magic: works around YOU - the charmed member has to be within ${NEAR_ME[s]}' of you${s === "Yawn" ? ", facing you (a gaze)" : ""}. The monster nearby sleeps too.">area around me, ${NEAR_ME[s]}'</span>`
-    : AREA.includes(s) ? ` <span class="btag" title="Puts everything around the charmed member to sleep too, the monster included">area</span>` : "";
-  return `<div class="box"><h3>Sleep a charmed party member</h3>
-    <div class="checks">${chk("Put a charmed party or alliance member to sleep", c.on, "charmsleep on", "charmsleep off", "A charmed player fights for the monster. Asleep, they can't hurt anyone until the charm wears off; a cure wakes them (Healing tab: Wake sleeping members).")}</div>
-    <div class="hint" style="margin:4px 0">Ticked sleeps are tried from the top: the first one that is ready is cast. For ${esc(c.job || "this job")} only.${c.picked ? "" : " (Not picked yet: all of them, in the recommended order.)"}</div>
+    : NEAR_ME[s] ? ` <span class="btag" title="Blue Magic: works around YOU - ${who} has to be within ${NEAR_ME[s]}' of you${s === "Yawn" ? ", facing you (a gaze)" : ""}. Everything else nearby sleeps too.">area around me, ${NEAR_ME[s]}'</span>`
+    : AREA.includes(s) ? ` <span class="btag" title="Puts everything around ${who} to sleep too">area</span>` : "";
+  return `<div class="hint" style="margin:4px 0">Ticked sleeps are tried from the top: the first one that is ready is cast. For ${esc(c.job || "this job")} only.${c.picked ? "" : " " + auto}</div>
     ${cur.map((s, i) => `<div class="act"><span class="hint" style="width:20px;text-align:right">${i + 1}</span>
       <span style="display:inline-flex;gap:2px"><button title="Move up" ${i ? "" : "disabled"} onclick="send('${esc(move(i, i - 1))}')">▲</button><button title="Move down" ${i < cur.length - 1 ? "" : "disabled"} onclick="send('${esc(move(i, i + 1))}')">▼</button></span>
       ${chk(s, true, setCmd(cur), setCmd(cur.filter(x => x !== s)))}${tag(s)}</div>`).join("")}
     ${rest.length ? `<div class="checks" style="margin-top:6px">${rest.map(s => chk(s, false, setCmd(cur.concat([s])), setCmd(cur)) + tag(s)).join("")}</div>` : ""}
-    ${c.picked ? `<button style="font-size:11px;margin-top:6px" onclick="send('charmsleep reset')">Recommended order</button>` : ""}
+    ${c.picked ? `<button style="font-size:11px;margin-top:6px" onclick="send('${prefix} reset')">${resetLabel}</button>` : ""}`;
+}
+function charmBox(c) {
+  if (!c || !arr(c.available).length) return "";
+  return `<div class="box"><h3>Sleep a charmed party member</h3>
+    <div class="checks">${chk("Put a charmed party or alliance member to sleep", c.on, "charmsleep on", "charmsleep off", "A charmed player fights for the monster. Asleep, they can't hurt anyone until the charm wears off; a cure wakes them (Healing tab: Wake sleeping members).")}</div>
+    ${sleepList(c, "charmsleep", "the charmed member", "(Not picked yet: all of them, in the recommended order.)", "Recommended order")}
   </div>`;
 }
 
@@ -2320,7 +2345,9 @@ function geoShiftBox(p) {
 // Moving the luopan (addon 1.18.0 / 1.18.2, geo.move / move_delay / keep_boosted): his asks 2027-01-01 - move it when the
 // mob or camp moves, a wait so it doesn't go away for no reason, and keep a Bolster / Blaze of Glory luopan
 function geoMoveBox(p) {
-  const r = (p.config || {}).react;
+  // (the addon sends these in "extra", not "react": reading react hid this box from 1.18.2 to 1.19.4 - his report
+  // 2027-01-02 "i didnt not reicebe them in ghe geomancy"; tests/test_app_fields.py checks every box's fields now)
+  const r = (p.config || {}).extra;
   if (!r || r.geo_move_delay == null) return "";            // (an addon before 1.18.2)
   const dl = String(r.geo_move_delay);
   const opts = [0, 3, 5, 8, 10, 15, 20, 30].map(n => ({v: String(n), l: n ? n + " seconds" : "no wait"}));
@@ -2333,6 +2360,23 @@ function geoMoveBox(p) {
     </div>
     ${chk("Keep the luopan while Bolster is up or when it was put down with Blaze of Glory", !!r.geo_keep_boosted, "set geo.keep_boosted true", "set geo.keep_boosted false",
       "On: a boosted luopan is never recalled (no Full Circle to move or change it) - it stays until it dies or wears off. Off: it is moved or replaced like any other. Default: on.")}
+  </div>`;
+}
+// 1.19.5 (his report 2027-01-02: "geo bubble is still being put down prematurely ... options to customize how and when
+// and where the bubble will be placed"): when a new luopan goes down (the addon's support.geo_wait)
+function geoPlaceBox(p) {
+  const r = (p.config || {}).extra;
+  if (!r || r.geo_place_when == null) return "";            // (an addon before 1.19.5)
+  const pw = String(r.geo_place_wait);
+  const opts = [0, 2, 3, 5, 8, 10, 15, 20].map(n => ({v: String(n), l: n ? n + " seconds" : "no wait"}));
+  return `<div class="box"><h3>Putting the luopan down</h3>
+    <div class="row" style="flex-wrap:wrap;gap:6px 14px;align-items:flex-end">
+      <label class="field" title="When a new luopan goes down (Blaze of Glory waits for the same moment). Once the mob stops moving: not on a mob still being pulled in or chased - for a party bubble, once the member it goes on stands still. In melee: the mob has also stopped next to a party member. As soon as the fight starts: the old way. Default: once the mob stops moving.">Put it down ${sel("set geo.place_when ", [{v: "still", l: "once the mob stops moving (default)"}, {v: "melee", l: "once the mob is in melee (stopped next to a party member)"}, {v: "fight", l: "as soon as the fight starts"}], r.geo_place_when)}</label>
+      <label class="field" title="Counted from the moment this mob became the target. Works together with the choice on the left. Default: no wait.">Wait after the fight starts ${sel("set geo.place_wait ", withCur(opts, pw, v => v + " seconds"), pw)}</label>
+    </div>
+    ${chk("Party bubbles only during a fight", !!r.geo_party_fight, "set geo.party_fight true", "set geo.party_fight false",
+      "On: a party bubble (e.g. Geo-Fury on the leader) only goes down while the party fights. Off: also between fights, once the member it goes on stands still. Default: off.")}
+    <div class="hint">Where it goes: enemy bubbles always go on the mob; party bubbles on the member picked in "Place the luopan on" below. While it waits, the Activity log says why ("Luopan: not yet - Temenos Yagudo is still moving").</div>
   </div>`;
 }
 function geoTab(p) {
@@ -2355,6 +2399,7 @@ function geoTab(p) {
       return rows.join("") + `<div class="hint" style="margin-top:6px">As of the character's last report (about every 15 s). A bubble reaches about 6' around the luopan.</div>`;
     })()}</div>
     ${geoShiftBox(p)}
+    ${geoPlaceBox(p)}
     ${geoMoveBox(p)}
     <div class="slots">
       <label class="field">Indi (on me) ${sel("menu indi ", indi, cfg.indi || "", "none")}</label>
@@ -3645,6 +3690,7 @@ function renderPanel() {
   $("tabbody").innerHTML = fn();
   if (tab === "heal") allyBars(s);
   if (tab === "chat") chatDraw();
+  if (searchFocus) searchRefocus(false);
 }
 
 function render() {
@@ -3673,7 +3719,8 @@ function render() {
 const SEARCH_SKIP = { chat: true, news: true, app: true };
 // the reason in a cast line's brackets -> the tab where that is set
 const REASON_TAB = [["burst", "debuffs"], ["debuff", "debuffs"], ["enfeeble", "debuffs"], ["dispel", "debuffs"], ["sleep", "debuffs"],
-  ["geo", "geo"], ["indi", "geo"], ["entrust", "geo"], ["song", "songs"], ["buff", "buffs"], ["cure", "heal"], ["heal", "heal"],
+  ["geo", "geo"], ["indi", "geo"], ["entrust", "geo"], ["song", "songs"], ["pianissimo", "songs"], ["nitro", "songs"], ["marcato", "songs"],
+  ["luopan", "geo"], ["extra mob", "debuffs"], ["charmed", "debuffs"], ["buff", "buffs"], ["cure", "heal"], ["heal", "heal"],
   ["raise", "heal"], ["-na", "heal"], ["trigger", "adv"], ["reaction", "adv"], ["skillchain", "scf"], ["hate", "job"], ["ws", "job"], ["weapon skill", "job"]];
 function tabHtmlFor(id, c, p, s) {
   const fn = {job: () => jobTab(c, p), scf: () => scfTab(c, p), heal: () => healTab(p, s), buffs: () => buffsTab(p), debuffs: () => debuffsTab(p),
@@ -3721,6 +3768,10 @@ function searchItems(root) {
     const hint = el.closest(".hint");
     out.push({el, key: "txt:" + own, text: own, on: hint ? null : true, how: hint ? "mentioned" : "", box: place(el)});
   });
+  // uid: the key and which one of that key it is, in page order - the Pianissimo rows' drop-downs all offer the same
+  // songs (same key), and a click outlined the first row's, not the one with the song picked (2.13.0 fix)
+  const count = {};
+  for (const it of out) { count[it.key] = (count[it.key] || 0) + 1; it.uid = it.key + "#" + count[it.key]; }
   return out;
 }
 function searchMark(t, q) {
@@ -3729,6 +3780,19 @@ function searchMark(t, q) {
   return esc(t.slice(0, i)) + "<mark>" + esc(t.slice(i, i + q.length)) + "</mark>" + esc(t.slice(i + q.length));
 }
 let searchHits = [];
+// the reason at the end of an activity line, brackets inside it kept: "Valor Minuet V -> <me> (song (for Daviant))" ->
+// "song (for Daviant)". (2.13.0 fix: the old pattern gave nothing for a reason with brackets in it - those lines, the
+// top results, couldn't be clicked at all)
+function lastBrackets(t) {
+  t = String(t || "").trim();
+  if (!t.endsWith(")")) return "";
+  let depth = 0;
+  for (let i = t.length - 1; i >= 0; i--) {
+    if (t[i] === ")") depth++;
+    else if (t[i] === "(" && --depth === 0) return t.slice(i + 1, -1);
+  }
+  return "";
+}
 function runSearch() {
   const q = lc(sNorm($("search").value)), box = $("searchres");
   if (q.length < 2) { box.style.display = "none"; return; }
@@ -3737,17 +3801,20 @@ function runSearch() {
   const p = c.profile || {}, s = c.snapshot || {};
   const tabs = tabsFor(p).filter(t => !SEARCH_SKIP[t.id]);
   searchHits = [];
-  const groups = [];
+  const groups = [], tabItems = {};
   const off = document.createElement("div");
   for (const t of tabs) {
     let html = "";
     try { html = tabHtmlFor(t.id, c, p, s); } catch (e) { continue; }
     off.innerHTML = html;
-    const seen = new Set(), rows = [];
-    for (const it of searchItems(off)) {
-      if (!lc(it.match || it.text).includes(q) || seen.has(it.key)) continue;
-      seen.add(it.key);
-      rows.push(it);
+    const seen = new Map(), rows = [], all = searchItems(off);
+    tabItems[t.id] = all.map(it => ({uid: it.uid, text: it.text, match: it.match, on: it.on}));
+    for (const it of all) {
+      if (!lc(it.match || it.text).includes(q)) continue;
+      // (one line per key; of several alike, the one in use - the Pianissimo row with the song picked, not an empty one above it)
+      const had = seen.get(it.key);
+      if (had === undefined) { seen.set(it.key, rows.length); rows.push(it); }
+      else if (it.on === true && rows[had].on !== true) rows[had] = it;
     }
     // a drop-down's choices that aren't picked: one line ("can pick Thunder, Thunder II ...")
     const folded = [], bySel = {};
@@ -3765,16 +3832,33 @@ function runSearch() {
   if (act.length) {
     html += `<div class="sr-h">What ${esc(selected)} did lately (the reason is in brackets)</div>`;
     html += act.map(l => {
-      const txt = String(l.text).slice(selected.length + 1).trim(), why = lc((txt.match(/\(([^)]*)\)\s*$/) || [])[1] || "");
-      const to = REASON_TAB.find(([w]) => why.includes(w)), have = to && tabs.find(t => t.id === to[1]);
-      const n = have ? searchHits.push({tab: to[1]}) - 1 : -1;
+      const txt = String(l.text).slice(selected.length + 1).trim(), why = lc(lastBrackets(txt));
+      // (no reason the list knows: the words of the whole line - "Songs: Daviant is missing ..." is about songs)
+      const to = (why && REASON_TAB.find(([w]) => why.includes(w))) || REASON_TAB.find(([w]) => lc(txt).includes(w));
+      let have = to && tabs.find(t => t.id === to[1]);
+      // (2.13.0 fix, his report 2027-01-02 "when i click the thing im looking for, it doesnt take me directily to it":
+      // these lines only opened the tab) - the setting on that tab using the spell cast ("Valor Minuet V -> <me>"),
+      // the one in use first
+      const needle = lc((txt.match(/^(.+?)\s+->/) || [])[1] || q);
+      const findIn = id => {
+        const cands = (tabItems[id] || []).filter(it => lc(it.match || it.text).includes(needle));
+        cands.sort((a, b) => (b.on === true) - (a.on === true));
+        return cands.length ? cands[0].uid : undefined;
+      };
+      let key = have ? findIn(have.id) : undefined;
+      // no reason that names a tab ("Last Resort"): the first tab with a setting using it (the Team tab's party board last)
+      if (!have) for (const t of [...tabs.filter(t => t.id !== "team"), ...tabs.filter(t => t.id === "team")]) {
+        const k = findIn(t.id);
+        if (k) { have = t; key = k; break; }
+      }
+      const n = have ? searchHits.push({tab: have.id, key}) - 1 : -1;
       return `<div class="sr" ${n >= 0 ? `onclick="searchGo(${n})"` : 'style="cursor:default"'}><span class="w">${esc(l.time)}</span> ${searchMark(txt, q)}${have ? `<span class="w"> · set on the ${esc(have.label)} tab</span>` : ""}</div>`;
     }).join("");
   }
   for (const g of groups) {
     html += `<div class="sr-h">${esc(g.t.label)}</div>`;
     html += g.rows.map(it => {
-      const n = searchHits.push({tab: g.t.id, key: it.key}) - 1;
+      const n = searchHits.push({tab: g.t.id, key: it.uid}) - 1;
       const state = it.on === true ? `<span class="on">${esc(it.how || "in use")}</span>` : it.how ? `<span class="off">${esc(it.how)}</span>` : "";
       return `<div class="sr" onclick="searchGo(${n})">${searchMark(it.text.length > 110 ? it.text.slice(0, 110) + "…" : it.text, q)}
         <span class="w">${it.box ? " · " + esc(it.box) : ""}${state ? " · " : ""}</span>${state}</div>`;
@@ -3782,6 +3866,10 @@ function runSearch() {
     if (g.more > 0) html += `<div class="sr-none">...and ${g.more} more on this tab</div>`;
   }
   box.innerHTML = html || `<div class="sr-none">Nothing on ${esc(selected)} uses "${esc($("search").value.trim())}".</div>`;
+  // (the search box on the left half - a narrow window wraps it there: the list opens to the right, not off screen)
+  const wr = $("searchwrap").getBoundingClientRect();
+  if (wr.left + wr.width / 2 < innerWidth / 2) { box.style.left = "0"; box.style.right = "auto"; }
+  else { box.style.left = "auto"; box.style.right = "0"; }
   box.style.display = "block";
 }
 function searchGo(n) {
@@ -3790,15 +3878,29 @@ function searchGo(n) {
   $("searchres").style.display = "none";
   const p = (chars[selected] || {}).profile || {};
   if (!viewTabs(tabsFor(p), p).find(t => t.id === h.tab)) { viewMode = "full"; try { localStorage.setItem("vg.view", "full"); } catch (e) {} }
+  searchFocus = null;
+  clearTimeout(searchFocusTimer);                              // (an earlier click's timer: not on this one's outline)
+  document.querySelectorAll(".found").forEach(e => e.classList.remove("found"));
   setTab(h.tab);
-  const body = $("tabbody");
-  if (!body) return;
   if (!h.key) return;
-  const it = searchItems(body).find(x => x.key === h.key);
-  if (!it) return;
-  it.el.scrollIntoView({block: "center", behavior: "smooth"});
+  searchFocus = {tab: h.tab, key: h.key, until: Date.now() + 6000};
+  if (!searchRefocus(true)) { searchFocus = null; return; }
+  searchFocusTimer = setTimeout(() => { searchFocus = null; document.querySelectorAll(".found").forEach(e => e.classList.remove("found")); }, 6000);
+}
+// The setting a search click went to stays outlined for 6 s: tabs with live lines (Songs: "On now" and timers) are
+// redrawn every few seconds, which wiped the outline at once (2.13.0 fix, his report 2027-01-02). After each redraw it
+// is outlined again, and scrolled back into view if the redraw moved it off screen. (Instant scroll: a smooth one was
+// cut short by a redraw.)
+let searchFocus = null, searchFocusTimer = null;
+function searchRefocus(scroll) {
+  const f = searchFocus, body = $("tabbody");
+  if (!f || f.tab !== tab || Date.now() > f.until || !body) return false;
+  const it = searchItems(body).find(x => x.uid === f.key);
+  if (!it) return false;
   it.el.classList.add("found");
-  setTimeout(() => it.el.classList.remove("found"), 4000);
+  const r = it.el.getBoundingClientRect();
+  if (scroll || r.bottom < 0 || r.top > innerHeight) it.el.scrollIntoView({block: "center"});
+  return true;
 }
 (function () {
   let t = null;

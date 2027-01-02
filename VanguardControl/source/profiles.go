@@ -264,6 +264,53 @@ func (h *hub) autoSave(name, job string) bool {
 	return true
 }
 
+// saveProfileOf asks a character for its setup and writes it as profile name ("" = its "load by itself" profile for
+// the job it's on, else "<Name> <JOB>", the name Save as suggests). Returns the job and the name used.
+func (h *hub) saveProfileOf(char, name string) (string, string, error) {
+	data, err := h.requestDump(char)
+	if err != nil {
+		return "", "", err
+	}
+	var head struct{ Job string `json:"job"` }
+	json.Unmarshal(data, &head)
+	if head.Job == "" {
+		return "", "", fmt.Errorf("%s sent no job", char)
+	}
+	if name == "" {
+		name = readAuto()[char][head.Job]
+	}
+	if name == "" {
+		name = char + " " + head.Job
+	}
+	if !profileName.MatchString(name) {
+		return head.Job, name, fmt.Errorf("profile names: letters, digits, spaces and - _ ' ( ), up to 40")
+	}
+	p := profileFile{Name: name, Job: head.Job, From: char, Saved: time.Now().Format("2006-01-02 15:04"), Data: data}
+	os.MkdirAll(profilesDir(), 0o755)
+	b, _ := json.MarshalIndent(p, "", "  ")
+	if err := os.WriteFile(profilePath(p.Job, name), b, 0o644); err != nil {
+		return head.Job, name, fmt.Errorf("couldn't write the profile: %v", err)
+	}
+	if readAuto()[char][p.Job] == name {
+		h.markAutoReady(char, p.Job, name, 0)
+	}
+	return head.Job, name, nil
+}
+
+// onlineChars: the characters connected now (heard from in the last 5 s), sorted.
+func (h *hub) onlineChars() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []string
+	for n, c := range h.chars {
+		if c.addr != nil && !c.LastSeen.IsZero() && time.Since(c.LastSeen) < 5*time.Second {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (h *hub) handleProfiles(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	char, name, job := q.Get("char"), strings.TrimSpace(q.Get("name")), q.Get("job")
@@ -275,28 +322,34 @@ func (h *hub) handleProfiles(w http.ResponseWriter, r *http.Request) {
 			fail("Profile names: letters, digits, spaces and - _ ' ( ), up to 40.")
 			break
 		}
-		data, err := h.requestDump(char)
+		job, _, err := h.saveProfileOf(char, name)
 		if err != nil {
 			fail("Couldn't save: %v", err)
 			break
 		}
-		var head struct{ Job string `json:"job"` }
-		json.Unmarshal(data, &head)
-		if head.Job == "" {
-			fail("Couldn't save: %s sent no job", char)
-			break
+		h.addLog("Saved %s's %s setup as profile \"%s\".", char, job, name)
+	case "saveall":
+		// 2.13.0 (his ask 2027-01-02, Profile bar: "also do add a save all"): every connected character's setup, each
+		// into its "load by itself" profile for the job it's on, else "<Name> <JOB>"
+		var done, failed []string
+		for _, c := range h.onlineChars() {
+			job, n, err := h.saveProfileOf(c, "")
+			if err != nil {
+				failed = append(failed, fmt.Sprintf("%s (%v)", c, err))
+				continue
+			}
+			done = append(done, fmt.Sprintf("%s %s -> \"%s\"", c, job, n))
 		}
-		p := profileFile{Name: name, Job: head.Job, From: char, Saved: time.Now().Format("2006-01-02 15:04"), Data: data}
-		os.MkdirAll(profilesDir(), 0o755)
-		b, _ := json.MarshalIndent(p, "", "  ")
-		if err := os.WriteFile(profilePath(p.Job, name), b, 0o644); err != nil {
-			fail("Couldn't write the profile: %v", err)
-			break
+		switch {
+		case len(done) == 0 && len(failed) == 0:
+			fail("Save all: no character is connected.")
+		case len(failed) > 0:
+			fail("Save all: couldn't save %s.", strings.Join(failed, ", "))
 		}
-		h.addLog("Saved %s's %s setup as profile \"%s\".", char, p.Job, name)
-		if readAuto()[char][p.Job] == name {
-			h.markAutoReady(char, p.Job, name, 0)
+		if len(done) > 0 {
+			h.addLog("Saved all: %s.", strings.Join(done, ", "))
 		}
+		reply["saved"] = done
 	case "load":
 		p, err := readProfile(job, name)
 		if err != nil {

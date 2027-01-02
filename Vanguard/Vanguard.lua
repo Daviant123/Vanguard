@@ -1,6 +1,6 @@
 _addon.name = 'Vanguard'
 _addon.author = 'Daviant'
-_addon.version = '1.19.4'
+_addon.version = '1.19.6'
 _addon.commands = {'vanguard', 'vg'}
 
 --[[
@@ -175,6 +175,7 @@ local defaults = {
     cure_learn = {},                      -- vg_cure: per job, "Cure IV=912;Cure V=1180" (what each healed in the game)
     charm = { on = false },               -- vg_charm: sleep a charmed party member (Enfeebles tab)
     charm_sleeps = {},                    -- vg_charm: per job, the sleeps to use in order, "Sleep II,Repose" ('-' = none)
+    crowd_sleeps = {},                    -- 1.19.6 Crowd control (sleep extra mobs): the same, its own list per job
     cure_off = {},                        -- vg_cure: per job, the Cure / Curaga tiers never to use, "Cure VI,Curaga"
 
     -- Statuses NOT to remove (comma list of status names).
@@ -279,7 +280,7 @@ local defaults = {
     -- indi_engaged (1.3.0, audit 2.6): my own Indi only while the party fights (off = always, as before)
     -- enemy_of (1.4.0, Maru-gun audit 2.3; '' = off): an enemy Geo bubble goes on the mob this party member (the tank)
     -- is fighting - read from the game, no /assist needed - instead of my battle target
-    geo = { indi = '', geo = '', geo_target = 'bt', entrust = '', full_circle_range = 15, move = true, move_delay = 5, keep_boosted = true, new_delay = 0, hate_first = true, cure_spread = true, party_mp = 40,
+    geo = { indi = '', geo = '', geo_target = 'bt', entrust = '', full_circle_range = 15, move = true, move_delay = 5, keep_boosted = true, new_delay = 0, place_when = 'still', place_wait = 0, party_fight = false, hate_first = true, cure_spread = true, party_mp = 40,
             indi_engaged = false, enemy_of = '',
             -- shift (1.5.0; 0 = off): a party Geo bubble lands this many yalms (at most 8) from its target toward
             -- shift_to ('mob' = the battle target, 'leader'), so it covers the fighters while the Geomancer stays
@@ -1480,7 +1481,7 @@ local function tick()
         ailments = function() return heal.do_status(player) or heal.do_items(player) end,
         songs = function() return bard_first() or decide.do_songs(player) or support.pianissimo(player) end,
         -- (support.hate_spell first: once per new mob, the healer's hate spell; 1.3.0 audit 2.8)
-        fighting = function() return support.hate_spell(player) or blist_tick(player) or strat.arts(player) or mages.crowd(player) or do_assist(player) or farm_pull(player) end,
+        fighting = function() return support.hate_spell(player) or blist_tick(player) or strat.arts(player) or do_assist(player) or farm_pull(player) end,
         abilities = function() return support.double_up(ctx, engine) or support.quick_draw(player, pr) or mages.bar(player) or engine.run(ctx, pr, profiles.pre_ws_filter) end,
         -- weapon skill owners in order: sc.steps (do_skillchain), then a reactive follow-up (vg_scfollow), then do_ws
         ws = function() return decide.do_skillchain(player) or scfollow.tick(player) or do_ws(player) end,
@@ -1502,9 +1503,19 @@ local function tick()
     local URGENT = {raise = true, cures = true, ailments = true, fighting = true, abilities = true, ws = true}
     local TOWN_OK = {raise = true, cures = true, ailments = true}
     state.walk_hold = walking or nil                               -- (the status box can say so; no chat line: he walks a lot)
+    local crowd_tried = false
     for _, k in ipairs(decide.priority_order(player.main_job)) do
+        -- 1.19.5 (his report 2027-01-02: "it was set on [the bard] and she did not appear to use it the last fight with
+        -- multiple monsters"): sleeping an extra mob comes right after raise / cures / ailments, whatever the job's
+        -- order. It was in the fighting group, after songs on a Bard: a whole song round (NiTro, dummies, Pianissimo
+        -- ballads - 08:20:35 to 08:21:34) went by with a second Yagudo on the Geomancer and no Foe Lullaby.
+        if not crowd_tried and not TOWN_OK[k] then
+            crowd_tried = true
+            if not town and mages.crowd(player) then return end
+        end
         if (not walking or URGENT[k]) and (not town or TOWN_OK[k]) and groups[k]() then return end
     end
+    if not crowd_tried and not town and mages.crowd(player) then return end
     if walking or town then return end
     local _ = alts.upkeep(player) or do_rest(player) or decide.do_trusts(player) or farm_tick(player)
 end
@@ -2702,10 +2713,18 @@ windower.register_event('addon command', function(cmd, ...)
     elseif cmd == 'bar' then
         if mages.set_bar(windower.ffxi.get_player(), args[1], args[2]) then store.save(settings) end
     elseif cmd == 'sleep' then
+        -- //vg sleep on|off|toggle   (1.19.6, the Enfeebles tab's Crowd control: //vg sleep set Foe Lullaby II,Horde Lullaby II
+        -- | none | reset - which sleeps, in order, for this job; the charm picker's setup)
         local v = (args[1] or 'toggle'):lower()
-        if v == 'toggle' then settings.mages.sleep = not settings.mages.sleep else settings.mages.sleep = (v == 'on' or v == 'true') end
-        store.save(settings)
-        log('Sleep extra mobs: ' .. (settings.mages.sleep and 'on' or 'off'))
+        if v == 'set' or v == 'none' or v == 'reset' then
+            charm.set(v == 'set' and table.concat(args, ' ', 2) or v, 'crowd_sleeps')
+            local o, picked = mages.crowd_order(windower.ffxi.get_player(), 1)
+            log('Sleeps for extra mobs: ' .. (picked and (#o > 0 and table.concat(o, ' > ') or 'none') or 'automatic'))
+        else
+            if v == 'toggle' then settings.mages.sleep = not settings.mages.sleep else settings.mages.sleep = (v == 'on' or v == 'true') end
+            log('Sleep extra mobs: ' .. (settings.mages.sleep and 'on' or 'off'))
+        end
+        store.save(settings) profiles.send_profile()
     elseif cmd == 'enfeebler' or cmd == 'enf' then
         if mages.enfeebler_cmd(args) then store.save(settings) profiles.send_profile() end
     elseif cmd == 'chain' then

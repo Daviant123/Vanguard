@@ -101,6 +101,47 @@ func TestPageDodgeDamage(t *testing.T) {
 	}
 }
 
+// App 2.13.0 (addon 1.19.5): the Geomancy tab's "Putting the luopan down" box, and "Moving the luopan" reading the
+// settings from "extra" (where the addon sends them: reading "react" hid the box from 1.18.2 to 1.19.4).
+func TestPageGeoPlaceBox(t *testing.T) {
+	b, _ := webFS.ReadFile("web/index.html")
+	page := string(b)
+	for _, want := range []string{"function geoPlaceBox(p)", "${geoPlaceBox(p)}", `sel("set geo.place_when "`, `sel("set geo.place_wait "`,
+		`"set geo.party_fight true"`, "once the mob stops moving (default)", "Putting the luopan down"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page has no %q", want)
+		}
+	}
+	i := strings.Index(page, "function geoMoveBox(p)")
+	if i < 0 || !strings.Contains(page[i:i+400], "const r = (p.config || {}).extra;") {
+		t.Errorf("Moving the luopan must read the settings from config.extra")
+	}
+}
+
+// App 2.13.0 (addon 1.19.6): Save all on the Profile bar; the Crowd control box's spell list (the charm box's).
+func TestPageSaveAllAndCrowdList(t *testing.T) {
+	b, _ := webFS.ReadFile("web/index.html")
+	page := string(b)
+	for _, want := range []string{`onclick="profSaveAll()"`, `profDo("do=saveall")`, `sleepList(c, "sleep", "the mob"`, `sleepList(c, "charmsleep", "the charmed member"`, "const c = (p.config || {}).crowd;"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page has no %q", want)
+		}
+	}
+}
+
+// App 2.13.0 (addon 1.19.5): the Crowd control box lives on the Enfeebles tab (moved from the Combat tab).
+func TestPageCrowdBox(t *testing.T) {
+	b, _ := webFS.ReadFile("web/index.html")
+	page := string(b)
+	i := strings.Index(page, "function debuffsTab(p)")
+	if i < 0 || !strings.Contains(page[i:i+2000], "${crowdBox(p)}") {
+		t.Errorf("the Enfeebles tab has no Crowd control box")
+	}
+	if strings.Count(page, "<h3>Crowd control</h3>") != 1 {
+		t.Errorf("the Crowd control box should be in one place only")
+	}
+}
+
 // App 2.13.0 (addon 1.19.4): the Team tab's "Game chat" box (how many Vanguard lines reach the game chat).
 func TestPageChatLevel(t *testing.T) {
 	b, _ := webFS.ReadFile("web/index.html")
@@ -121,6 +162,29 @@ func TestPageSettingsSearch(t *testing.T) {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page has no %q", want)
 		}
+	}
+}
+
+// App 2.13.0 fix (his report 2027-01-02: a search click "doesnt take me directily to it"): the outline survives the
+// tab's redraws, activity lines point at the setting (a reason with brackets inside, or none), look-alike drop-downs
+// (the Pianissimo rows) are told apart, and the results list stays on screen.
+func TestPageSearchGoesToSetting(t *testing.T) {
+	b, _ := webFS.ReadFile("web/index.html")
+	page := string(b)
+	for _, want := range []string{
+		"function searchRefocus(scroll)", "if (searchFocus) searchRefocus(false);", // re-outlined after each redraw
+		"clearTimeout(searchFocusTimer)",                                         // an earlier click's timer
+		"function lastBrackets(t)", "why = lc(lastBrackets(txt))",                // "(song (for Daviant))"
+		"searchHits.push({tab: have.id, key})", "the Team tab's party board last", // activity lines -> the setting
+		`it.uid = it.key + "#" + count[it.key]`, "x.uid === f.key",               // which one of alike items
+		`box.style.left = "0"; box.style.right = "auto"`,                         // the list on screen
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page has no %q", want)
+		}
+	}
+	if strings.Contains(page, `behavior: "smooth"`) {
+		t.Errorf("a smooth scroll is cut short by the next redraw")
 	}
 }
 

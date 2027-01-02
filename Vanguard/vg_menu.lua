@@ -251,6 +251,7 @@ function menu.config(settings)
         songs_when = settings.songs.when,
         debuff_retries = settings.debuff.retries,
         charm = require('vg_charm').info(windower.ffxi.get_player()),
+        crowd = windower.ffxi.get_player() and require('vg_mages').crowd_info(windower.ffxi.get_player()) or nil,   -- (1.19.6)
         modules = settings.modules,
         extra = menu.extra(settings),
     }
@@ -290,7 +291,7 @@ function menu.extra(settings)
         song_slots = settings.songs.slots, dummy = settings.songs.dummy, marcato_song = settings.songs.marcato_song,
         clarion_song = settings.songs.clarion_song, aoe_names = settings.songs.aoe_names,
         song_duration = settings.songs.duration, refresh_before = settings.songs.refresh_before, song_party_fix = settings.songs.party_fix,
-        hate_first = settings.geo.hate_first, cure_spread = settings.geo.cure_spread ~= false, geo_move = settings.geo.move ~= false, geo_move_delay = tonumber(settings.geo.move_delay) or 5, geo_keep_boosted = settings.geo.keep_boosted ~= false, geo_new_delay = tonumber(settings.geo.new_delay) or 0, party_mp = settings.geo.party_mp,
+        hate_first = settings.geo.hate_first, cure_spread = settings.geo.cure_spread ~= false, geo_move = settings.geo.move ~= false, geo_move_delay = tonumber(settings.geo.move_delay) or 5, geo_keep_boosted = settings.geo.keep_boosted ~= false, geo_new_delay = tonumber(settings.geo.new_delay) or 0, geo_place_when = settings.geo.place_when or 'still', geo_place_wait = tonumber(settings.geo.place_wait) or 0, geo_party_fight = settings.geo.party_fight == true, party_mp = settings.geo.party_mp,
         disengage = settings.assist.disengage, defend = settings.assist.defend, autotarget = settings.assist.autotarget,
         assist = { range = settings.assist.engage_range, switch = settings.assist.switch ~= false, delay = settings.assist.delay or 0,
                    below_hp = settings.assist.below_hp or 100, on_claim = settings.assist.on_claim == true,

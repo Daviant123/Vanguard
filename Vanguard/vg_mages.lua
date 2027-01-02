@@ -339,26 +339,55 @@ function mages.sleep_candidates(player)
     return out
 end
 
+-- the automatic order (nothing picked in Crowd control): 2+ extra mobs: an area sleep first (Horde Lullaby / Sleepga),
+-- from the Bard guide; else one at a time
+function mages.crowd_auto(n)
+    local order = {}
+    if n >= 2 then order = { 'Horde Lullaby II', 'Horde Lullaby', 'Sleepga II', 'Sleepga' } end
+    for _, s in ipairs(SLEEPS) do order[#order + 1] = s end
+    return order
+end
+
+-- 1.19.6 (his ask 2027-01-02: "give me the option to select which spell is used just like it is used for charm. use the
+-- same setup"): the sleeps ticked for this job in Crowd control (settings.crowd_sleeps[job], the charm picker's format
+-- and casting: vg_charm.order / cast_first - Blue Magic reach, Scholar Addendum: Black / Manifestation), tried from the
+-- top; nothing picked yet: the automatic order above.
+function mages.crowd_order(player, n)
+    local charm = require('vg_charm')
+    if charm.chosen('crowd_sleeps') then return charm.order(player, 'crowd_sleeps'), true end
+    local avail, out = {}, {}
+    for _, s in ipairs(charm.available(player)) do avail[s] = true end
+    for _, s in ipairs(mages.crowd_auto(n or 1)) do if avail[s] then out[#out + 1] = s end end
+    return out, false
+end
+
 function mages.crowd(player)
     if not S.mages.sleep or h.silenced(player) then return false end
     local cands = mages.sleep_candidates(player)
     local mob = cands[1]
     if not mob then return false end
-    -- 2+ extra mobs: an area sleep first (Horde Lullaby / Sleepga), from the Bard guide.
-    local order = SLEEPS
-    if #cands >= 2 then
-        order = { 'Horde Lullaby II', 'Horde Lullaby', 'Sleepga II', 'Sleepga' }
-        for _, n in ipairs(SLEEPS) do order[#order + 1] = n end
-    end
-    for _, name in ipairs(order) do
-        local spell = util.spell(name)
-        if spell and util.spell_ready(spell, player) then
-            state.slept[mob.id] = clock() + 8             -- casting; the result decides how long
-            windower.send_ipc_message(('vg_sleep %d 8'):format(mob.id))
-            return h.cast(spell, tostring(mob.id), 'sleep ' .. mob.name .. ' (extra mob)')
+    local order, picked = mages.crowd_order(player, #cands)
+    if #order == 0 then
+        if picked and not h.recently('crowd:none', 60) then
+            h.mark('crowd:none')
+            h.log(('%s is on the party, but no sleep is ticked for %s (Enfeebles tab > Crowd control)'):format(mob.name, player.main_job))
         end
+        return false
     end
-    return false
+    local res = require('vg_charm').cast_first(player, order, mob, tostring(mob.id), 'sleep ' .. mob.name .. ' (extra mob)', 'an extra mob')
+    if res == 'cast' then
+        state.slept[mob.id] = clock() + 8                 -- cast; the result decides how long
+        windower.send_ipc_message(('vg_sleep %d 8'):format(mob.id))
+        return true
+    end
+    return res == 'prep'
+end
+
+-- for the app's Crowd control box (the charm box's shape)
+function mages.crowd_info(player)
+    local charm = require('vg_charm')
+    local order, picked = mages.crowd_order(player, 1)
+    return { on = S.mages.sleep == true, available = charm.available(player), order = order, picked = picked, job = player and player.main_job }
 end
 
 function mages.on_sleep(mob_id, secs)

@@ -105,6 +105,18 @@ local function do_buffs(player)
                 local present = buff_id and util.has_buff(bl, buff_id)
                 if present then buff_took(action.en, target_name) end
                 local due = buff_id and not present
+                -- 1.19.6: Protectra / Shellra / -ra Bar spells / Boost- / Auspice on me: also due when a party member
+                -- close by lacks it (util.area_missing); a member it never takes on is left out for a while (buff_backoff)
+                local lacking = {}
+                if buff_id and not is_ja and target_name == player.name and util.party_area_buff(action.en) then
+                    lacking = util.area_missing(player, buff_id, party_members, buffs_of,
+                        function(n) return unseen(n) or buff_backoff(action.en, n) end)
+                    for _, pm in ipairs(party_members(util.AREA_BUFF_R)) do
+                        local pb = pm.name ~= player.name and buffs_of(pm, player)
+                        if pb and util.has_buff(pb, buff_id) then buff_took(action.en, pm.name) end
+                    end
+                    if #lacking > 0 then due = true end
+                end
                 if buff_id and not is_ja then
                     if not present and target_name ~= player.name then bufftime.on_gone(action, target_name) end
                     -- "Recast this long before it wears off" (Buffs tab): due while it still has that long or less
@@ -124,9 +136,14 @@ local function do_buffs(player)
                     elseif not silenced(player) and util.spell_ready(action, player)
                         and not recently('ma:' .. action.en .. ':' .. tgt, 6) and not buff_backoff(action.en, target_name)
                         and engine.tools_ok(action.en, player, log) then   -- (Utsusemi: only with ninja tools)
-                        local ok = cast(action, tgt, 'buff')
+                        local why = #lacking > 0 and present
+                            and ('buff: %s %s no %s'):format(table.concat(lacking, ', '), #lacking > 1 and 'have' or 'has',
+                                ((require('resources').buffs or {})[buff_id] or {}).en or action.en)
+                            or 'buff'
+                        local ok = cast(action, tgt, why)
                         if ok and state.casting_until and now() < state.casting_until and recently('ma:' .. action.en .. ':' .. tgt, 0.1) then
                             buff_sent(action.en, target_name)
+                            for _, n in ipairs(lacking) do buff_sent(action.en, n) end
                         end
                         if ok then return true end
                     end
@@ -347,6 +364,14 @@ local function do_geo(player)
             return use_ja(fc, '<me>')
         end
     end
+    -- 1.19.5: Blaze of Glory up and no luopan: the luopan goes down first (Entrust's Indi went between them at 08:20:37)
+    local blaze_up = not pet and settings.geo.geo ~= '' and util.has_buff(player.buffs, 569)
+    if blaze_up then
+        local t = support.geo_place(player, util.spell(settings.geo.geo))
+        if t == 'bt' then
+            if battle_target() and try_cast(settings.geo.geo, '<bt>', 'geo (Blaze of Glory up)', player) then return true end
+        elseif try_cast(settings.geo.geo, t == 'me' and '<me>' or t, 'geo (Blaze of Glory up)', player) then return true end
+    end
     -- 2+ mobs: a cure on whoever most of them attack puts us on all their hate lists, so the enemy bubble works on each
     if support.geo_spread(player) then return true end
     -- Entrust: "Indi-Spell>Member" - kept up like our own Indi, in and out of fights (it was only done in a fight, so
@@ -389,10 +414,23 @@ local function do_geo(player)
     -- Geo: keep a luopan out.
     -- 1.19.1 (his request 2027-01-01: "give me the option to designate the time before a new luopan is used"):
     -- geo.new_delay seconds after the luopan is gone (died, wore off, Full Circle) before the next one goes down
-    local nd = tonumber(settings.geo.new_delay) or 0
-    if nd > 0 and state.geo_gone_at and now() - state.geo_gone_at < nd then
-        state.geo_wait_reason = ('next luopan in %d s'):format(math.ceil(nd - (now() - state.geo_gone_at)))
-        return false
+    -- 1.19.5: ...and the rest of "when" (support.geo_wait: the mob standing still, in melee, seconds into the fight)
+    if settings.geo.geo ~= '' and not windower.ffxi.get_mob_by_target('pet') then
+        local sp = util.spell(settings.geo.geo)
+        local wait = support.geo_wait(player, sp)
+        state.geo_wait_reason = wait
+        if wait then
+            local bt = battle_target()
+            -- (getting on the hate list - Dia first - doesn't wait: the bubble then works the moment it lands)
+            if bt and party_engaged(player) and support.geo_place(player, sp) == 'bt'
+                and support.geo_hate(player, sp, bt) then return true end
+            local key = (bt and bt.id or 0) .. ':' .. wait:gsub('%d+ s', '')
+            if state.geo_wait_told ~= key then
+                state.geo_wait_told = key
+                log('Luopan: not yet - ' .. wait)
+            end
+            return false
+        end
     end
     if settings.geo.geo ~= '' and not windower.ffxi.get_mob_by_target('pet') then
         local tgt = support.geo_place(player, util.spell(settings.geo.geo))

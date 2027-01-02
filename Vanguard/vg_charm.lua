@@ -71,8 +71,9 @@ function charm.available(player)
 end
 
 -- what he picked for this job, in his order (only those still castable); nil = never picked (use the recommended order)
-function charm.chosen()
-    local raw = util.job_get(S.charm_sleeps, job())
+-- key: the settings table - 'charm_sleeps' (default) or 'crowd_sleeps' (1.19.6: Crowd control's own list, same picker)
+function charm.chosen(key)
+    local raw = util.job_get(S[key or 'charm_sleeps'], job())
     if type(raw) ~= 'string' or raw == '' then return nil end
     if raw == '-' then return {} end
     local out = {}
@@ -83,18 +84,18 @@ function charm.chosen()
     return out
 end
 
-function charm.order(player)
+function charm.order(player, key)
     local avail, set = charm.available(player), {}
     for _, n in ipairs(avail) do set[n] = true end
-    local picked = charm.chosen()
+    local picked = charm.chosen(key)
     if not picked then return avail end
     local out = {}
     for _, n in ipairs(picked) do if set[n] then out[#out + 1] = n end end
     return out
 end
 
--- //vg charmsleep set A,B,C | none | reset
-function charm.set(list)
+-- //vg charmsleep set A,B,C | none | reset   (//vg sleep set ... : key 'crowd_sleeps')
+function charm.set(list, key)
     local v = list
     if list == 'none' then v = '-' elseif list == 'reset' then v = '' end
     if v ~= '-' and v ~= '' then
@@ -105,7 +106,9 @@ function charm.set(list)
         end
         v = #keep > 0 and table.concat(keep, ',') or '-'
     end
-    util.job_set(S.charm_sleeps, job(), v)
+    key = key or 'charm_sleeps'
+    S[key] = type(S[key]) == 'table' and S[key] or {}
+    util.job_set(S[key], job(), v)
 end
 
 -- 1.12.1 (his report 2026-12-29, "vanguard sees trusts as charmed characters"; Repose cast again and again on Sylvie
@@ -147,32 +150,14 @@ function charm.tick(player)
                         end
                         return false
                     end
-                    for _, name in ipairs(order) do
-                        local sp, manif = parse(name)
-                        local reach = sp and charm.CASTER_REACH[sp.en]
-                        if reach and util.dist(mob) > reach then sp = nil end      -- (around me: he is too far)
-                        if sp and manif then
-                            -- Manifestation first (Dark Arts up, a charge left); its buff on: the sleep goes out
-                            if not util.spell_ready(sp, player, { addendum = true }) then sp = nil
-                            elseif not util.has_buff(player.buffs, 367) then
-                                local prep = charm.manifest_prep(player)
-                                if prep then return true end
-                                sp = nil                                           -- (can't now: the next one)
-                            end
-                        end
-                        -- only through Scholar (WHM/SCH, SCH main): Dark Arts, then Addendum: Black, then the sleep
-                        if sp and not util.can_cast(sp, player) and util.spell_ready(sp, player, { addendum = true }) then
-                            local prep = charm.scholar_prep(player)
-                            if prep ~= nil then return prep end
-                        end
-                        if sp and util.spell_ready(sp, player) then
-                            -- (false: still stopping to stand still - tried again next pass)
-                            if not h.cast(sp, pm.name, 'sleep ' .. pm.name .. ' (charmed)') then return false end
-                            state.slept[mob.id] = clock() + 8                 -- cast: the result says how long
-                            windower.send_ipc_message(('vg_sleep %d 8'):format(mob.id))
-                            return true
-                        end
+                    local res = charm.cast_first(player, order, mob, pm.name, 'sleep ' .. pm.name .. ' (charmed)', 'a charmed member')
+                    if res == 'cast' then
+                        state.slept[mob.id] = clock() + 8                     -- cast: the result says how long
+                        windower.send_ipc_message(('vg_sleep %d 8'):format(mob.id))
+                        return true
                     end
+                    if res == 'prep' then return true end
+                    if res == 'stop' then return false end
                 end
             end
         end
@@ -180,27 +165,59 @@ function charm.tick(player)
     return false
 end
 
+-- The first sleep of order that can go out now on mob (tgt: how /ma names it - a player's name or a mob's id).
+-- 'cast' (+ the spell) = it went out; 'prep' = Dark Arts / Addendum: Black / Manifestation went out first (the sleep
+-- comes next pass); 'stop' = wait (still stopping to stand still, or the Scholar prep can't now); nil = none ready.
+-- Shared by the charmed-member sleep and Crowd control (1.19.6: "use the same setup").
+function charm.cast_first(player, order, mob, tgt, why, what)
+    for _, name in ipairs(order) do
+        local sp, manif = parse(name)
+        local reach = sp and charm.CASTER_REACH[sp.en]
+        if reach and util.dist(mob) > reach then sp = nil end          -- (around me: it is too far)
+        if sp and manif then
+            -- Manifestation first (Dark Arts up, a charge left); its buff on: the sleep goes out
+            if not util.spell_ready(sp, player, { addendum = true }) then sp = nil
+            elseif not util.has_buff(player.buffs, 367) then
+                if charm.manifest_prep(player, what) then return 'prep' end
+                sp = nil                                               -- (can't now: the next one)
+            end
+        end
+        -- only through Scholar (WHM/SCH, SCH main): Dark Arts, then Addendum: Black, then the sleep
+        if sp and not util.can_cast(sp, player) and util.spell_ready(sp, player, { addendum = true }) then
+            local prep = charm.scholar_prep(player, what)
+            if prep == true then return 'prep' elseif prep == false then return 'stop' end
+        end
+        if sp and util.spell_ready(sp, player) then
+            if not h.cast(sp, tgt, why) then return 'stop' end       -- (still stopping to stand still: next pass)
+            return 'cast', sp
+        end
+    end
+    return nil
+end
+
 -- Dark Arts, then Addendum: Black (a stratagem charge); true = an ability went out, false = it can't now, nil = both up
-function charm.scholar_prep(player)
+function charm.scholar_prep(player, what)
+    what = what or 'a charmed member'
     if util.has_buff(player.buffs, 402) then return nil end                   -- Addendum: Black is up
     if h.recently('charm:prep', 3) then return true end                       -- (just used one: its buff is coming)
     if not (util.has_buff(player.buffs, 359)) then
         local da = util.ability('Dark Arts')
-        if da and util.ability_ready(da) then h.mark('charm:prep') h.log('Dark Arts (to sleep a charmed member)') return h.use_ja(da, '<me>') end
+        if da and util.ability_ready(da) then h.mark('charm:prep') h.log('Dark Arts (to sleep ' .. what .. ')') return h.use_ja(da, '<me>') end
         return false
     end
     local ad = util.ability('Addendum: Black')
     local ok, strat = pcall(require, 'vg_strat')
     local charges = ok and strat.charges and strat.charges(player) or 0
     if ad and util.ability_known(ad) and charges > 0 then
-        h.mark('charm:prep') h.log('Addendum: Black (to sleep a charmed member)')
+        h.mark('charm:prep') h.log('Addendum: Black (to sleep ' .. what .. ')')
         return h.use_ja(ad, '<me>')
     end
     return false
 end
 
 -- Dark Arts, then Manifestation; true = an ability went out (or its buff is coming), false = it can't now
-function charm.manifest_prep(player)
+function charm.manifest_prep(player, what)
+    what = what or 'a charmed member'
     if h.recently('charm:manif', 3) then return true end
     local mf = util.ability('Manifestation')
     local ok, strat = pcall(require, 'vg_strat')
@@ -210,7 +227,7 @@ function charm.manifest_prep(player)
         if da and util.ability_ready(da) then h.mark('charm:manif') h.log('Dark Arts (for Manifestation)') return h.use_ja(da, '<me>') end
         return false
     end
-    h.mark('charm:manif') h.log('Manifestation (area sleep on a charmed member)')
+    h.mark('charm:manif') h.log('Manifestation (area sleep on ' .. what .. ')')
     return h.use_ja(mf, '<me>')
 end
 

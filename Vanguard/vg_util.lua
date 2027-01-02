@@ -203,6 +203,30 @@ function util.has_buff(buff_list, id)
     return false
 end
 
+-- Buffs cast on me that land on the party around me (1.19.6; his ask 2027-01-02: "in the whm part, vanguard should check
+-- buffs like protect and shell to make sure they are up"). "Protectra V > me" only looked at the caster's own Protect:
+-- a member raised, zoned in later or out of range when it went up went without until the White Mage's own wore off.
+-- Protectra / Shellra, a White Mage's -ra Bar spells (Barfira, Barpetra...; a Red Mage's Barfire is self only),
+-- Boost-STR and the like, Auspice. The area: about 10' around the caster.
+util.AREA_BUFF_R = 10
+function util.party_area_buff(name)
+    local n = tostring(name or ''):lower()
+    return n:find('^protectra') ~= nil or n:find('^shellra') ~= nil or n:find('^boost%-') ~= nil or n == 'auspice'
+        or (n:find('^bar') ~= nil and n:find('ra$') ~= nil)
+end
+-- the party members close enough for it who lack the buff (alive, their buffs reported by the game; skip(name): leave out)
+function util.area_missing(player, buff_id, party_members, buffs_of, skip)
+    local out = {}
+    if not buff_id then return out end
+    for _, m in ipairs(party_members(util.AREA_BUFF_R)) do
+        if m.name ~= player.name and (m.hpp or 0) > 0 and not (skip and skip(m.name)) then
+            local bl = buffs_of(m, player)
+            if bl and not util.has_buff(bl, buff_id) then out[#out + 1] = m.name end
+        end
+    end
+    return out
+end
+
 -- Unable to act at all (CurePlease audit 1.1): nothing - spell, ability, weapon skill or item - can be used, so
 -- nothing is sent (the game would refuse it and the anti-spam waits would delay the right action once it wears off).
 -- Buff ids checked against res/buffs.lua: 2 / 19 sleep, 7 petrification, 10 stun, 14 / 17 charm, 28 terror.

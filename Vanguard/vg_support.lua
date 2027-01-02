@@ -476,6 +476,71 @@ function support.geo_place(player, spell)
     return 'me'
 end
 
+-- When a new luopan may go down (1.19.5; his report 2027-01-02: "geo bubble is still being put down prematurely. i asked
+-- for a timer and other options to customize how and when and where the bubble will be placed"). The Geomancer's log that
+-- morning: engaged 08:03:08, Blaze of Glory + Geo-Frailty 08:03:10-11 on a Yagudo still being pulled in; 10 s later it
+-- was 16' from the luopan, and the Blaze luopan was kept (geo.keep_boosted) far from the fight. Returns nil when it may
+-- go down now, or why not yet (shown in the app / logged once per mob). Used by do_geo and by Blaze of Glory.
+--   geo.new_delay    seconds after the last luopan went (1.19.1)
+--   geo.place_wait   seconds after the fight with this mob started (it became the battle target)
+--   geo.place_when   'fight' as soon as there's a mob | 'still' (default) once the mob - or, for a party bubble, the
+--                    member it goes on - has stood still STILL_SECS | 'melee' still AND a party member next to the mob
+--   geo.party_fight  party bubbles only while the party fights (off: also between fights, as before)
+support.STILL_SECS, support.STILL_MOVE, support.MELEE_R = 1.5, 1.0, 5
+local function stood_still(m)
+    if not m or not m.x then return true end
+    state.geo_still = state.geo_still or {}
+    local r, t = state.geo_still[m.id], clock()
+    if not r or math.abs(m.x - r.x) + math.abs(m.y - r.y) > support.STILL_MOVE or t - r.seen > 2 then
+        -- (moved, or not looked at for 2 s: start counting from here)
+        r = { x = m.x, y = m.y, since = t, seen = t }
+        state.geo_still[m.id] = r
+    end
+    r.seen = t
+    return t - r.since >= support.STILL_SECS
+end
+function support.geo_wait(player, spell)
+    local g, t = S.geo, clock()
+    -- Blaze of Glory is already up: its luopan goes down now (the Geomancer, 08:20:36: Blaze, then the mob shifted and the
+    -- Geo-Frailty waited 73 s - the Blaze was wasted)
+    if player and player.buffs and util.has_buff(player.buffs, 569) then return nil end
+    local nd = tonumber(g.new_delay) or 0
+    if nd > 0 and state.geo_gone_at and t - state.geo_gone_at < nd then
+        return ('next luopan in %d s'):format(math.ceil(nd - (t - state.geo_gone_at)))
+    end
+    local when = g.place_when or 'still'
+    local bt = h.battle_target()
+    local f = state.geo_fight
+    if bt and (not f or f.id ~= bt.id) then f = { id = bt.id, at = t } state.geo_fight = f end
+    local pw = tonumber(g.place_wait) or 0
+    if spell and util.targets(spell, 'Enemy') then
+        if not bt then return nil end                              -- (no mob: nothing is cast anyway)
+        if pw > 0 and t - f.at < pw then return ('%d s into the fight (waits %d s)'):format(math.floor(t - f.at), pw) end
+        if when == 'fight' then return nil end
+        if not stood_still(bt) then return (bt.name or 'the mob') .. ' is still moving' end
+        if when == 'melee' then
+            local near = false
+            for _, m in ipairs(h.party_members(30)) do              -- (someone else next to it: the fight is here)
+                local dx, dy = m.mob.x - bt.x, m.mob.y - bt.y
+                if m.name:lower() ~= player.name:lower() and dx * dx + dy * dy <= support.MELEE_R * support.MELEE_R then
+                    near = true break
+                end
+            end
+            if not near then return (bt.name or 'the mob') .. ' is not in melee yet' end
+        end
+        return nil
+    end
+    -- a party bubble (on me or a member)
+    local fighting = h.party_engaged(player)
+    if g.party_fight and not fighting then return 'party bubbles wait for a fight' end
+    if fighting and bt and pw > 0 and t - f.at < pw then return ('%d s into the fight (waits %d s)'):format(math.floor(t - f.at), pw) end
+    if when == 'fight' then return nil end
+    local who = support.geo_place(player, spell)
+    local m = (who == 'me') and windower.ffxi.get_mob_by_target('me') or windower.ffxi.get_mob_by_name(who)
+    if m and not stood_still(m) then return (who == 'me' and 'I am' or (m.name .. ' is')) .. ' still moving' end
+    return nil
+end
+
 -- What the Geomancy tab shows (2026-10-19 GEO round): the luopan (which Geo spell, its HP, how far from the mob it's
 -- for and whether that's within its ~6' reach), my Indi, and who carries the entrusted Indi.
 function support.geo_info(player)
